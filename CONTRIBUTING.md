@@ -54,3 +54,21 @@ runnable example, same as any other change.
 
 By submitting a contribution you agree to license it under the MIT
 License, the same license as this project (inbound = outbound).
+
+## Release-rules applicability
+
+Deferred/N/A for this zero-dependency, offline, single-file tool,
+with reasons: JSON schema (no JSON output), telemetry opt-in and
+analytics privacy (no telemetry), network backoff/API quota (no
+network), dry-run/undo and feature flags (single output file,
+atomic replace, overwrite warnings), config precedence/log levels
+(no config file; flags only), currency (no money), browser/mobile/
+print matrices (static SVG), cache invalidation (no cache),
+concurrency lock (atomic replace; last writer wins), export/import
+(the SVG is the export), A/B testing and research consent (no
+users are experimented on), translation glossary (English docs),
+status page/SLA/on-call/DR/multi-region/SOC2/GDPR/bug bounty and
+other enterprise controls (no hosted service, no paid or
+enterprise customers; revisit if that changes), fuzz/mutation/
+coverage gates and backup-restore drill (post-release hardening
+queue), promotion baseline (recorded at release time).
