@@ -918,12 +918,10 @@ def compute_stats(commits, boundary_shas=frozenset(),
     first = last = None
     non_utf8 = False
 
-    _canonical_cache = {}
-
     def canonical(path):
-        if path in _canonical_cache:
-            return _canonical_cache[path]
-        start = path
+        # rename_to values are already path-compressed to the
+        # final name at registration, so this walk is short;
+        # caching across commits would go stale as the map grows.
         seen = {path}
         while True:
             nxt = rename_to.get(path) \
@@ -932,7 +930,6 @@ def compute_stats(commits, boundary_shas=frozenset(),
                 # A rename swap (a->b, b->a) forms a cycle; the
                 # lineage label is the last distinct name, not
                 # back at the start.
-                _canonical_cache[start] = path
                 return path
             seen.add(nxt)
             path = nxt

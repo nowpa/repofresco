@@ -62,8 +62,10 @@ change below says why.
   `<desc>` for screen readers, no float-noise coordinates,
   correct singular/plural.
 - **Rounds 3–4:** grafts ignored like replace refs; evil-merge
-  rename lineage (AA+DD pairing, registered at the merge's
-  position in history so recreated files keep their touches) and
+  extras registered at the merge's position in history (a
+  resolution rename is not followed as lineage: combined diff
+  shows it as add+delete, indistinguishable from an unrelated
+  pair, so old/new stay separate hotspots) and
   deleted-line semantics (`-+`/`+-` lines survive in the result
   and do not count as deleted); rename-swap lineage; author
   whitespace/invisible variants merge, invisible-only names show
