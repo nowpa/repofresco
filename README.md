@@ -175,7 +175,8 @@ seconds to read (one budget for the whole run).
   two names or emails counts twice unless a `.mailmap` merges
   them, and two people sharing a name count separately.
   Emails are lowercased for identity, so case variants of one
-  address merge. `Co-authored-by:` trailers are not counted.
+  address merge. `Co-authored-by:` trailers are not counted. Bot authors
+  (dependabot[bot], renovate, …) count like any author.
 - **Lines** are `git log --numstat` added/deleted. Binary files
   (per HEAD's `.gitattributes`) and gitlinks count as hotspot
   touches with 0 lines. A clean merge adds no lines on top of the

@@ -21,7 +21,7 @@
 <text x="736.4" y="188" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">5d</text>
 <rect x="939" y="124" width="205" height="84" rx="12" fill="#221c17"/>
 <text x="957.2" y="154" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LINES</text>
-<text x="957.2" y="188" font-size="19" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
+<text x="957.2" y="188" font-size="17" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
 <rect x="56" y="224" width="660" height="250" rx="12" fill="#221c17"/>
 <text x="78" y="258" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">RHYTHM</text>
 <text x="694" y="258" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">commits per week (bucket start)</text>
@@ -82,7 +82,7 @@
 <text x="762" y="387" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Chia</text>
 <rect x="762" y="392" width="251.6" height="7" rx="3.5" fill="#f2cc8f"/>
 <text x="1122" y="387" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">41</text>
-<text x="56" y="490" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">FILE HOTSPOTS (top 3 of 8 files ever touched)</text>
+<text x="56" y="490" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">FILE HOTSPOTS (top 3 of 8 files ever touched, by touches)</text>
 <text x="56" y="518" font-size="16" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">src/db.py (58)   ·   src/util.py (51)   ·   pyproject.toml (51)</text>
 <text x="56" y="548" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">busiest day 2025-03-14 (5 commits)   ·   earliest author date 2025-01-08   ·   latest author date 2025-10-11 (UTC)</text>
 <text x="56" y="574" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">synthetic demo data</text>

@@ -1233,6 +1233,23 @@ def read_stats(repo, progress=None, year=None):
     author date falls in that year (evil-merge extras follow
     their merge commit's author date)."""
     _validate_repo(repo)
+    git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
+    if git_dir:
+        import stat as stat_mod
+        for rel in (os.path.join("info", "attributes"),
+                    os.path.join("info", "exclude"),
+                    os.path.join("objects", "info",
+                                 "alternates")):
+            path = os.path.join(git_dir, rel)
+            try:
+                mode = os.lstat(path).st_mode
+            except OSError:
+                continue
+            if not stat_mod.S_ISREG(mode):
+                raise RepoFrescoError(
+                    f"{path} is not a regular file (FIFO or "
+                    f"device); git would block reading it — "
+                    f"replace it with a regular file and retry")
     shallow = is_shallow(repo)
     boundary = shallow_shas(repo) if shallow else frozenset()
     git_warnings = []
@@ -1837,11 +1854,12 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 def _clean(text, limit=None):
+    text = str(text)[:4000]
     # Control characters (from a filename, author, or --title) are
     # invalid in XML 1.0 and would make the whole SVG unrenderable.
     # Lone surrogates (non-UTF-8 names kept distinct internally via
     # surrogateescape) render as the replacement character.
-    text = re.sub(r"[\ud800-\udfff]", "�", str(text))
+    text = re.sub(r"[\ud800-\udfff]", "�", text)
     text = _BIDI.sub("", text)
     # Invisible format characters (ZWSP, word joiner, bidi marks)
     # would make distinct labels look identical; ZWJ/ZWNJ stay.
@@ -1878,6 +1896,16 @@ def _est_em(text):
             total += 1.0
         elif ch in "mw%":
             total += 0.88
+        elif ch in "æœßøåðþ":
+            total += 0.92
+        elif "\u0370" <= ch <= "\u03ff":
+            total += 0.85  # Greek (omega ~0.78em)
+        elif unicodedata.category(ch) == "Lt":
+            total += 1.05
+        elif ch in "⸻⸺‱":
+            total += 2.9
+        elif "\ufb00" <= ch <= "\ufb06":
+            total += 0.78  # ligatures
         elif ch == "&":
             total += 0.72
         elif ch.isupper():
@@ -1899,7 +1927,7 @@ def _text(x, y, s, size, fill=INK, weight="normal", anchor="start",
           spacing=None, limit=None, max_width=None):
     plain = _clean(s, limit)
     extra = f' letter-spacing="{spacing}"' if spacing else ""
-    est = _est_em(plain) * (1.06 if weight == "bold" else 1.0)
+    est = _est_em(plain) * 1.08 * (1.06 if weight == "bold" else 1.0)
     if max_width and est * size > max_width:
         # Shrink the font first: every SVG renderer honours
         # font-size, while some ignore textLength and would let
@@ -2130,9 +2158,9 @@ def render_svg(title, stats, note=None, theme="dark"):
                               len(stats["hotspots"]))
     parts.append(_text(
         56, hy,
-        "FILE HOTSPOTS" if hotspot_count <= 3
+        "FILE HOTSPOTS (touches)" if hotspot_count <= 3
         else f"FILE HOTSPOTS (top 3 of {hotspot_count:,} "
-             f"files ever touched)",
+             f"files ever touched, by touches)",
         12, muted, spacing="1.5"))
     hot = stats["hotspots"][:3]
     displays = _disambiguate(
@@ -2489,8 +2517,11 @@ def _submodule_dirty(top, _depth=0):
             unknown = True
         elif out:
             return True
-        if _skip_worktree_present(sub):
+        skip_state = _skip_worktree_present(sub)
+        if skip_state:
             return True
+        if skip_state is None:
+            unknown = True
         nested = _submodule_dirty(sub, _depth + 1) \
             if _depth < 5 else None
         if nested:
@@ -2561,6 +2592,8 @@ def _other_worktree_dirty(repo, output=None):
                                for rel in out_rels)]
             if entries:
                 return True
+        if _submodule_dirty(path):
+            return True
         skip = _skip_worktree_present(path)
         if skip:
             # Skip bits alone are not dirt (sparse checkout);
@@ -2670,6 +2703,10 @@ def _notes_present(repo):
         return None
     if out:
         return True
+    git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
+    if git_dir and os.path.exists(os.path.join(
+            git_dir, "refs", "notes", "commits")):
+        return None  # loose notes ref for-each-ref omitted
     custom = _notes_ref(repo)
     if custom is None:
         return None
@@ -2872,6 +2909,11 @@ def main(argv=None):
         # Bound argv work: the poster shows at most 44 columns.
         args.title = args.title[:1000]
     repo = args.repo or "."
+    if args.output != "-" and not args.output.lower() \
+            .endswith(".svg"):
+        print("repofresco: warning: output does not end in "
+              ".svg; the poster is SVG regardless of the "
+              "file name", file=sys.stderr)
     try:
         for warning in _check_output(
                 args.output, "." if args.demo else repo):
