@@ -89,3 +89,16 @@ exact-HEAD runs are visible via `gh run list` (e.g. run
 example pin is the sixth release-sync item: update it to the
 release tag's commit SHA in a follow-up commit; the release
 workflow guards that it is a full SHA.
+
+## Friend-review queue (deduplicated, post-0.2.0 unless noted)
+
+Near: per-stage budget/--fast, truncation caveats (partly
+done), co-author counting, bot exclusion, tz/date-mode,
+hotspot churn, action outputs/python-executable (done),
+XML fuzzing, theme auto/high-contrast, JSON/Markdown output,
+log-scale rhythm, version single-source-of-truth (with the
+Action-pin sixth sync item), README layering, path/compare
+views, bus factor. Long-term / maintainer decision: SLSA L3,
+Scorecard allowlist (nowpa Settings decision), Marketplace
+listing, PNG export (zero-dependency conflict) — recorded,
+not stuffed into 0.2.0.

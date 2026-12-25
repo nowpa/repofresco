@@ -407,6 +407,7 @@ def _parse_tokens(tokens):
         gitlinks = set()
         added_files, deleted_files, copies = [], [], []
         files_truncated = False
+        files_bytes = [0]
         first_entry = True
         while True:
             entry = next_token()
@@ -474,8 +475,10 @@ def _parse_tokens(tokens):
                 if d.isdigit() and len(d) <= 15:
                     deleted += int(d)
             if path:
-                if len(files) < 200000:
+                if len(files) < 200000 and \
+                        files_bytes[0] < 8 * 1024 * 1024:
                     files.append(path)
+                    files_bytes[0] += len(path)
                 else:
                     files_truncated = True
         if date is None:
@@ -1274,7 +1277,8 @@ def read_stats(repo, progress=None, year=None):
     if year is not None:
         stream = (c for c in stream
                   if c["date"] is not None
-                  and c["date"].year == year)
+                  and c["date"].year == year
+                  and not c.get("date_clamped"))
     stats = compute_stats(stream, boundary_shas=boundary,
                           progress=progress)
     stats["git_warnings"] = git_warnings
@@ -1933,7 +1937,8 @@ def _disambiguate(pairs):
     return out
 
 
-def _bars(x, y, w, rows, color_offset=0, ink=INK, muted=MUTED):
+def _bars(x, y, w, rows, color_offset=0, ink=INK, muted=MUTED,
+          accents=ACCENTS):
     """Horizontal labelled bars. rows: [(label, value), ...]"""
     out = []
     if not rows:
@@ -1950,7 +1955,7 @@ def _bars(x, y, w, rows, color_offset=0, ink=INK, muted=MUTED):
         bw = max(4, (w - 90) * value / top)
         out.append(f'<rect x="{_fmt(x)}" y="{ry + 20}" '
                    f'width="{bw:.1f}" height="7" rx="3.5" '
-                   f'fill="{ACCENTS[(i + color_offset) % len(ACCENTS)]}"/>')
+                   f'fill="{accents[(i + color_offset) % len(accents)]}"/>')
         out.append(_text(x + w, ry + 15, f"{value:,}", 15, muted,
                          anchor="end", max_width=68))
     return out
@@ -1997,9 +2002,11 @@ def _wrap_note(note, max_width, size):
 
 _THEMES = {
     "dark": {"bg": BG, "panel": PANEL, "ink": INK,
-             "muted": MUTED},
+             "muted": MUTED, "accents": ACCENTS},
     "light": {"bg": "#faf6ef", "panel": "#ffffff",
-              "ink": "#2b2118", "muted": "#6f6152"},
+              "ink": "#2b2118", "muted": "#6f6152",
+              "accents": ["#c2512f", "#9a7414", "#3f7d5c",
+                          "#a06a1c", "#bc6c25"]},
 }
 
 
@@ -2009,11 +2016,13 @@ def render_svg(title, stats, note=None, theme="dark"):
     pal = _THEMES.get(theme, _THEMES["dark"])
     bg, panel = pal["bg"], pal["panel"]
     ink, muted = pal["ink"], pal["muted"]
+    accents = pal["accents"]
     label, buckets = stats["rhythm"]
     caveat = (f" Caveats: {_esc(note, 8000)}." if note else "")
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" '
         f'height="{H}" viewBox="0 0 {W} {H}" role="img" '
+        f'lang="en" '
         f'aria-labelledby="poster-title poster-desc">',
         f'<title id="poster-title">{_esc(title, 200)} — git '
         f'history poster</title>',
@@ -2024,14 +2033,17 @@ def render_svg(title, stats, note=None, theme="dark"):
         f'{stats.get("author_count", len(stats["authors"])):,} '
         f'{"author" if stats.get("author_count", 0) == 1 else "authors"}, '
         f'{stats["first"].isoformat()} to '
-        f'{stats["last"].isoformat()} (author dates, UTC).'
+        f'{stats["last"].isoformat()} (author dates, UTC). '
+        f'{stats["active_days"]:,} active days, longest '
+        f'streak {stats["longest_streak"]} days, lines '
+        f'+{stats["added"]:,} / -{stats["deleted"]:,}.'
         f'{caveat}</desc>',
         f'<clipPath id="poster-clip"><rect width="{W}" '
         f'height="{H}"/></clipPath>',
         f'<g clip-path="url(#poster-clip)">',
         f'<rect width="{W}" height="{H}" fill="{bg}"/>',
         f'<rect x="0" y="0" width="{W}" height="8" '
-        f'fill="{ACCENTS[0]}"/>',
+        f'fill="{accents[0]}"/>',
         _text(56, 72, title, 44, ink, weight="bold", limit=44,
               max_width=W - 112),
         _text(56, 104,
@@ -2082,7 +2094,7 @@ def render_svg(title, stats, note=None, theme="dark"):
     for i, (day, count) in enumerate(buckets):
         bh = chart_h * count / peak
         x = px + 22 + i * slot + (slot - bw) / 2
-        color = ACCENTS[0] if count == peak else ACCENTS[2]
+        color = accents[0] if count == peak else accents[2]
         parts.append(f'<rect x="{x:.1f}" y="{base - bh:.1f}" '
                      f'width="{bw:.1f}" height="{max(bh, 2) if count else 0:.1f}" '
                      f'rx="2" fill="{color}" opacity="0.92">'
@@ -2110,7 +2122,8 @@ def render_svg(title, stats, note=None, theme="dark"):
         12, muted, spacing="1.5"))
     parts.extend(_bars(rx + 22, py + 46, rw - 44,
                        stats["authors"][:6],
-                       ink=ink, muted=muted))
+                       ink=ink, muted=muted,
+                       accents=accents))
 
     hy = 490
     hotspot_count = stats.get("hotspot_count",

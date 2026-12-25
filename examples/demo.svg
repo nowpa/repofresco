@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="poster-title poster-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" lang="en" aria-labelledby="poster-title poster-desc">
 <title id="poster-title">demo-repository — git history poster</title>
-<desc id="poster-desc">Git history poster for demo-repository: 170 commits by 4 authors, 2025-01-08 to 2025-10-11 (author dates, UTC). Caveats: synthetic demo data.</desc>
+<desc id="poster-desc">Git history poster for demo-repository: 170 commits by 4 authors, 2025-01-08 to 2025-10-11 (author dates, UTC). 111 active days, longest streak 5 days, lines +11,174 / -4,886. Caveats: synthetic demo data.</desc>
 <clipPath id="poster-clip"><rect width="1200" height="630"/></clipPath>
 <g clip-path="url(#poster-clip)">
 <rect width="1200" height="630" fill="#171310"/>

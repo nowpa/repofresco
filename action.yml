@@ -16,6 +16,16 @@ inputs:
   theme:
     description: dark or light
     default: dark
+  python-executable:
+    description: Python interpreter to run RepoFresco with
+    default: ""
+outputs:
+  poster:
+    description: Path of the rendered SVG poster
+    value: ${{ inputs.output }}
+branding:
+  icon: image
+  color: orange
 runs:
   using: composite
   steps:
@@ -26,10 +36,11 @@ runs:
         RF_TITLE: ${{ inputs.title }}
         RF_YEAR: ${{ inputs.year }}
         RF_THEME: ${{ inputs.theme }}
+        RF_PYTHON: ${{ inputs.python-executable }}
       run: |
         args=("$RF_REPO" --output="$RF_OUTPUT" --theme="$RF_THEME")
         [ -n "$RF_TITLE" ] && args+=("--title=$RF_TITLE")
         [ -n "$RF_YEAR" ] && args+=("--year=$RF_YEAR")
-        PY=python3
-        if [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
+        PY="${RF_PYTHON:-python3}"
+        if [ -z "$RF_PYTHON" ] && [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
         "$PY" "$GITHUB_ACTION_PATH/repofresco.py" "${args[@]}"
