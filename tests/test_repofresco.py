@@ -457,8 +457,17 @@ class Cli(unittest.TestCase):
                        GIT_COMMITTER_NAME="Ad\x1fa",
                        GIT_COMMITTER_EMAIL="a@example.com")
             subprocess.run(["git", "init", "-q", td], check=True, env=env)
-            with open(os.path.join(td, "a => b.txt"), "w") as fh:
-                fh.write("hi\n")
+            try:
+                with open(os.path.join(td, "a => b.txt"), "w") as fh:
+                    fh.write("hi\n")
+                literal = True
+            except OSError:
+                # ">" is not a legal Windows filename; the parse
+                # tests cover the literal name, here the hostile
+                # author/subject are the point.
+                with open(os.path.join(td, "plain.txt"), "w") as fh:
+                    fh.write("hi\n")
+                literal = False
             subprocess.run(["git", "-C", td, "add", "."], check=True,
                            env=env)
             subprocess.run(["git", "-C", td, "commit", "-qm",
@@ -469,7 +478,8 @@ class Cli(unittest.TestCase):
             with open(out, encoding="utf-8") as fh:
                 svg = fh.read()
             ET.fromstring(svg)
-            self.assertIn("a =&gt; b.txt", svg)
+            if literal:
+                self.assertIn("a =&gt; b.txt", svg)
             self.assertIn("Ad a", svg)
 
     def test_dubious_ownership_is_not_called_not_a_repo(self):
