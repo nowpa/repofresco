@@ -324,10 +324,11 @@ def _parse_date(text):
     claim to have no commits."""
     text = text.strip()
     if re.fullmatch(r"-?\d+", text):
-        if len(text.lstrip("-")) > 18:
+        if len(text.lstrip("-").lstrip("0")) > 18:
             # 19+ digit timestamps: clamp, never drop.
-            return datetime.date(
-                1 if text.startswith("-") else 9999, 1, 1)
+            return datetime.date(1, 1, 1) \
+                if text.startswith("-") \
+                else datetime.date(9999, 12, 31)
         return _date_from_timestamp(int(text))
     m = re.match(r"(-?\d+)-(\d{1,2})-(\d{1,2})", text)
     if not m:
@@ -353,7 +354,7 @@ def _date_was_clamped(text):
     presenting 9999-12-31 as a real author date."""
     text = text.strip()
     if re.fullmatch(r"-?\d+", text):
-        if len(text.lstrip("-")) > 18:
+        if len(text.lstrip("-").lstrip("0")) > 18:
             return True
         days = int(text) // 86400
         ordinal = _EPOCH.toordinal() + days
@@ -607,7 +608,7 @@ def other_ref_commits(repo):
                                "refs/remotes/")):
             continue  # covered by the rev-list flags below
         if refname == "refs/stash" or \
-                refname == _notes_ref(repo) or \
+                refname == (_notes_ref(repo) or "") or \
                 refname.startswith(_NON_HISTORY_REF_PREFIXES):
             continue
         # Only refs that peel to a commit can hold history; a
@@ -2413,11 +2414,20 @@ def _dirty_config_warnings(repo):
                  ".git/info/attributes is non-empty and may "
                  "affect binary/text detection"),
                 (os.path.join("info", "exclude"),
-                 ".git/info/exclude is non-empty and may "
+                 ".git/info/exclude has patterns that may "
                  "hide untracked files")):
             try:
-                if os.path.getsize(os.path.join(
-                        git_dir, rel)) > 0 and \
+                path = os.path.join(git_dir, rel)
+                if rel.endswith("exclude"):
+                    with open(path, encoding="utf-8",
+                              errors="ignore") as fh:
+                        active = any(
+                            line.strip() and not
+                            line.strip().startswith("#")
+                            for line in fh)
+                    if active and message not in warnings:
+                        warnings.append(message)
+                elif os.path.getsize(path) > 0 and \
                         message not in warnings:
                     warnings.append(message)
             except OSError:
@@ -2585,12 +2595,15 @@ def _skip_worktree_present(repo):
 
 
 def _notes_ref(repo):
-    """Configured core.notesRef, or the default namespace."""
+    """Configured core.notesRef, the default namespace, or
+    None when the config query itself fails."""
     state, out, rc = _git_query_rc(
         repo, "config", "--get", "core.notesRef")
     if state == "ok" and out:
         return out
-    return "refs/notes/commits"
+    if state == "fail" and rc == 1:
+        return "refs/notes/commits"
+    return None
 
 
 def _notes_present(repo):
@@ -2604,6 +2617,8 @@ def _notes_present(repo):
     if out:
         return True
     custom = _notes_ref(repo)
+    if custom is None:
+        return None
     if custom.startswith("refs/notes/"):
         return False
     if not custom.startswith("refs/") or ".." in custom:
@@ -2617,6 +2632,10 @@ def _notes_present(repo):
                               "--format=%(refname)", custom)
     if state2 != "ok" or (out2 and custom in out2.splitlines()):
         return None
+    git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
+    if git_dir and os.path.exists(
+            os.path.join(git_dir, custom)):
+        return None  # corrupt ref file for-each-ref omits
     return False
 
 
@@ -2633,10 +2652,26 @@ def _local_config_warnings(repo):
     if state != "ok":
         return ["could not verify local git config that may "
                 "hide untracked files"]
-    if out:
-        return ["repo-local core.excludesFile/"
-                "status.ignoreSubmodules/core.fileMode/"
-                "core.ignoreCase may hide uncommitted work"]
+    risky = []
+    for line in (out or "").splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, value = parts[0].lower(), parts[1].strip()
+        if key == "core.excludesfile" and value:
+            risky.append(key)
+        elif key == "status.ignoresubmodules" and \
+                value.lower() not in ("none", ""):
+            risky.append(key)
+        elif key == "core.filemode" and \
+                value.lower() in ("false", "no", "off", "0"):
+            risky.append(key)
+        elif key == "core.ignorecase" and \
+                value.lower() in ("true", "yes", "on", "1"):
+            risky.append(key)
+    if risky:
+        return ["repo-local " + "/".join(sorted(set(risky)))
+                + " may hide uncommitted work"]
     return []
 
 
@@ -2965,7 +3000,7 @@ def main(argv=None):
                     sub_dirty = _submodule_dirty(top)
                     if sub_dirty:
                         entries = entries or ["submodule"]
-                    elif sub_dirty is None and not entries:
+                    elif sub_dirty is None:
                         notes.append(
                             "could not verify submodule "
                             "uncommitted changes")
@@ -3190,9 +3225,15 @@ def main(argv=None):
                 with os.fdopen(fd, "w", encoding="utf-8",
                                newline="\n") as fh:
                     fh.write(svg)
+                    fh.flush()
+                    os.fsync(fh.fileno())
                 if os.path.exists(target):
                     os.chmod(tmp_path,
                              os.stat(target).st_mode & 0o777)
+                else:
+                    umask = os.umask(0)
+                    os.umask(umask)
+                    os.chmod(tmp_path, 0o666 & ~umask)
                 os.replace(tmp_path, target)
             except BaseException:
                 try:

@@ -131,7 +131,7 @@ not 0.1.2; see docs/release-ledger.md.
   excludes config warned about; other-worktree skip bits are
   their own caveat; environment passed to git is an allowlist.
 
-76 tests.
+78 tests.
 
 ## 0.1.1 — 2026-12-25
 

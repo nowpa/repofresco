@@ -1459,3 +1459,42 @@ class AuditRound9(unittest.TestCase):
             state, out = rf._status_query(td)
             self.assertEqual(state, "ok")
             self.assertTrue(out.startswith(" M f.txt"), out)
+
+
+class AuditRound10(unittest.TestCase):
+    def test_clean_repo_has_no_caveat(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                       GIT_AUTHOR_EMAIL="ada@example.com",
+                       GIT_COMMITTER_NAME="Ada",
+                       GIT_COMMITTER_EMAIL="ada@example.com")
+            subprocess.run(["git", "init", "-q", td], check=True,
+                           env=env)
+            with open(os.path.join(td, "f.txt"), "w") as fh:
+                fh.write("a\n")
+            subprocess.run(["git", "-C", td, "add", "-A"],
+                           check=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-qm",
+                            "one"], check=True, env=env)
+            out = os.path.join(td, "..",
+                               os.path.basename(td) + "-p.svg")
+            try:
+                proc = subprocess.run(
+                    [sys.executable,
+                     os.path.join(os.path.dirname(__file__),
+                                  "..", "repofresco.py"),
+                     td, "-o", out],
+                    capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, "")
+                with open(out, encoding="utf-8") as fh:
+                    self.assertNotIn("Caveats:", fh.read())
+            finally:
+                if os.path.exists(out):
+                    os.unlink(out)
+
+    def test_long_timestamp_clamps_consistently(self):
+        self.assertEqual(str(rf._parse_date("9" * 19)),
+                         "9999-12-31")
+        self.assertEqual(str(rf._parse_date("0000000000000000001")),
+                         "1970-01-01")
