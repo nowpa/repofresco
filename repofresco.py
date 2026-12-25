@@ -342,10 +342,17 @@ def other_ref_commits(repo):
     if listing:
         for field in listing.split("\x00"):
             if field.startswith("HEAD "):
-                heads.append(field[5:].strip())
+                sha = field[5:].strip()
+                if sha and set(sha) != {"0"}:
+                    heads.append(sha)
     out = _git_ok(repo, "rev-list", "--count", "--branches",
                   "--tags", "--remotes", *heads,
                   "--not", "HEAD")
+    if out is None and heads:
+        # A stale/invalid worktree HEAD must not silence the
+        # warning; retry without the extra heads.
+        out = _git_ok(repo, "rev-list", "--count", "--branches",
+                      "--tags", "--remotes", "--not", "HEAD")
     try:
         return int(out) if out is not None else 0
     except ValueError:
