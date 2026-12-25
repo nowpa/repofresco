@@ -71,7 +71,8 @@ zip of the tagged tree plus its SHA-256. Verify before trusting it:
 
 ```bash
 # replace X.Y.Z with the release version
-sha256sum -c repofresco-X.Y.Z.zip.sha256        # Linux/macOS
+sha256sum -c repofresco-X.Y.Z.zip.sha256        # Linux
+shasum -a 256 -c repofresco-X.Y.Z.zip.sha256    # macOS
 # Windows PowerShell: Get-FileHash repofresco-X.Y.Z.zip -Algorithm SHA256
 gh attestation verify repofresco-X.Y.Z.zip --repo nowpa/repofresco
 unzip repofresco-X.Y.Z.zip
@@ -255,6 +256,8 @@ above shows.
 - [Support](SUPPORT.md) — where to ask questions and report bugs
 - [Security](SECURITY.md) — private vulnerability reporting
 - [Code of conduct](CODE_OF_CONDUCT.md)
+- [Accessibility](ACCESSIBILITY.md)
+- [繁體中文摘要](README.zh-TW.md)
 
 ## License
 

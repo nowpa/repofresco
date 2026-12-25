@@ -2,3 +2,4 @@ Contact: https://github.com/nowpa/repofresco/security/advisories/new
 Policy: https://github.com/nowpa/repofresco/blob/main/SECURITY.md
 Preferred-Languages: en, zh-TW
 Canonical: https://github.com/nowpa/repofresco/blob/main/security.txt
+Expires: 2027-12-25T00:00:00Z

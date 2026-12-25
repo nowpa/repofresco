@@ -100,6 +100,9 @@ _GIT_CONFIG = [
     "protocol.ssh.allow=never",
     "protocol.git.allow=never",
     "protocol.file.allow=never",
+    "diff.context=3",
+    "diff.interHunkContext=0",
+    "extensions.worktreeConfig=false",
     # HEAD's committed .mailmap wins over a dirty worktree copy;
     # an extra mailmap.file from repo config is disabled.
     "mailmap.blob=HEAD:.mailmap",
@@ -372,7 +375,7 @@ def _validate_repo(repo):
                     f"the parent repository to paint that instead")
 
 
-_TOKEN_CAP = 256 * 1024  # bytes kept per token; see _token_reader
+_TOKEN_CAP = 64 * 1024  # bytes kept per token; see _token_reader
 
 
 def _token_reader(stream, out_queue):
@@ -505,7 +508,7 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
                                 stderr=errfile, env=_git_env())
     except FileNotFoundError:
         raise RepoFrescoError("`git` binary not found on PATH")
-    items = queue.Queue(maxsize=1024)
+    items = queue.Queue(maxsize=256)
     threading.Thread(target=reader, args=(proc.stdout, items),
                      daemon=True).start()
     try:
