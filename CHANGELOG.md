@@ -118,6 +118,19 @@ not 0.1.2; see docs/release-ledger.md.
   allowlist (recorded in the ledger), `security.txt` moved to
   `.well-known/`, CITATION version/date.
 
+- **Rounds 7–9:** pseudo-refs (FETCH_HEAD, AUTO_MERGE, …)
+  enumerated; demo poster labelled synthetic; skip-worktree
+  scanned from the repo root; historical Git LFS detected;
+  corrupt stash refs read as unknown, not clean; untracked
+  files cannot hide behind the output directory; `git status`
+  runs with filter drivers pinned to `cat` (a clean filter
+  must never execute during a read-only run) and its leading
+  status column preserved; submodule dirt is no longer
+  ignored; detached/dirty/config checks fail closed with
+  caveats; custom `core.notesRef` honoured; repo-local
+  excludes config warned about; other-worktree skip bits are
+  their own caveat; environment passed to git is an allowlist.
+
 76 tests.
 
 ## 0.1.1 — 2026-12-25

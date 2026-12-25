@@ -27,7 +27,9 @@ runs:
         RF_YEAR: ${{ inputs.year }}
         RF_THEME: ${{ inputs.theme }}
       run: |
-        args=("$RF_REPO" -o "$RF_OUTPUT" --theme "$RF_THEME")
-        [ -n "$RF_TITLE" ] && args+=(--title "$RF_TITLE")
-        [ -n "$RF_YEAR" ] && args+=(--year "$RF_YEAR")
-        python3 "$GITHUB_ACTION_PATH/repofresco.py" "${args[@]}"
+        args=("$RF_REPO" --output="$RF_OUTPUT" --theme="$RF_THEME")
+        [ -n "$RF_TITLE" ] && args+=("--title=$RF_TITLE")
+        [ -n "$RF_YEAR" ] && args+=("--year=$RF_YEAR")
+        PY=python3
+        if [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
+        "$PY" "$GITHUB_ACTION_PATH/repofresco.py" "${args[@]}"

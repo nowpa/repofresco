@@ -116,12 +116,26 @@ _GIT_CONFIG = [
     "status.color=never",
     "diff.mnemonicPrefix=false",
     "core.untrackedCache=false",
+    "core.bigFileThreshold=512m",
+    "pack.windowMemory=256m",
+    "pack.deltaCacheSize=256m",
+    "core.deltaBaseCacheLimit=256m",
+    "protocol.ext.allow=never",
+    "status.ignoreSubmodules=none",
 ]
 
 
 def _git_env():
+    # Allowlist, not denylist: tokens and other secrets in the
+    # caller's environment must not leak into git/filter
+    # subprocesses. HOME/XDG stay so the user's own global git
+    # config (trusted, as with any git command) still applies.
+    keep = {"PATH", "HOME", "USERPROFILE", "HOMEDRIVE",
+            "HOMEPATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+            "TMPDIR", "LANG", "TZ", "XDG_CONFIG_HOME",
+            "LOCALAPPDATA", "APPDATA"}
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith("GIT_")}
+           if k.upper() in keep}
     env.update({
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
@@ -314,6 +328,11 @@ def _parse_date(text):
     m = re.match(r"(-?\d+)-(\d{1,2})-(\d{1,2})", text)
     if not m:
         return None
+    if len(m.group(1).lstrip("-")) > 18:
+        # int() on a crafted mega-year hits Python's digit
+        # limit and crashes; clamp by sign instead.
+        year = 1 if m.group(1).startswith("-") else 9999
+        return datetime.date(year, 1, 1)
     year = min(9999, max(1, int(m.group(1))))
     month = min(12, max(1, int(m.group(2))))
     day = min(31, max(1, int(m.group(3))))
@@ -337,6 +356,8 @@ def _date_was_clamped(text):
     m = re.match(r"(-?\d+)-(\d{1,2})-(\d{1,2})", text)
     if not m:
         return False
+    if len(m.group(1).lstrip("-")) > 18:
+        return True
     year, month, day = (int(m.group(1)), int(m.group(2)),
                         int(m.group(3)))
     if not (1 <= year <= 9999 and 1 <= month <= 12
@@ -378,6 +399,7 @@ def _parse_tokens(tokens):
         files, renames, added, deleted, binary = [], [], 0, 0, 0
         gitlinks = set()
         added_files, deleted_files, copies = [], [], []
+        files_truncated = False
         raw_status = {}  # path -> status letter (A/M/D/T/R/C)
         first_entry = True
         while True:
@@ -445,7 +467,10 @@ def _parse_tokens(tokens):
                 if d.isdigit() and len(d) <= 15:
                     deleted += int(d)
             if path:
-                files.append(path)
+                if len(files) < 200000:
+                    files.append(path)
+                else:
+                    files_truncated = True
         if date is None:
             continue
         yield {
@@ -460,6 +485,7 @@ def _parse_tokens(tokens):
             "added_files": added_files,
             "deleted_files": deleted_files,
             "date_clamped": _date_was_clamped(date_s),
+            "files_truncated": files_truncated,
             "added": added,
             "deleted": deleted,
             "binary": binary,
@@ -571,6 +597,7 @@ def other_ref_commits(repo):
                                "refs/remotes/")):
             continue  # covered by the rev-list flags below
         if refname == "refs/stash" or \
+                refname == _notes_ref(repo) or \
                 refname.startswith(_NON_HISTORY_REF_PREFIXES):
             continue
         # Only refs that peel to a commit can hold history; a
@@ -586,7 +613,8 @@ def other_ref_commits(repo):
     git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
     for name in ("FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD",
                  "CHERRY_PICK_HEAD", "REVERT_HEAD",
-                 "REBASE_HEAD", "BISECT_HEAD"):
+                 "REBASE_HEAD", "BISECT_HEAD", "AUTO_MERGE",
+                 "MERGE_AUTOSTASH"):
         state, sha = _git_query(
             repo, "rev-parse", "--verify", "-q",
             f"{name}^{{commit}}")
@@ -838,7 +866,7 @@ def _status_query(repo):
         return "fail", None
     cmd = _git_cmd(repo, "status", "--porcelain", "-z",
                    "--untracked-files=all",
-                   "--ignore-submodules=dirty")
+                   "--ignore-submodules=none")
     for pin in pins:
         cmd[2:2] = ["-c", pin]
     timeout = _query_timeout()
@@ -1451,6 +1479,9 @@ def compute_stats(commits, boundary_shas=frozenset(),
         resolutions snapshot the pre-commit mapping first, so a
         rename swap (a->b, b->a) or rename+recreate in one
         commit resolves against the newer state."""
+        nonlocal counts_capped
+        if c.get("files_truncated"):
+            counts_capped = True
         renames = [(o, n) for o, n in c.get("renames", [])
                    if o and n]
         copies = [(o, n) for o, n in c.get("copies", [])
@@ -1482,7 +1513,11 @@ def compute_stats(commits, boundary_shas=frozenset(),
             if active.get(_label_key(new)) == resolved[new]:
                 del active[_label_key(new)]
         for old, new in renames:
-            active[_label_key(old)] = resolved[new]
+            if _label_key(old) in active or \
+                    len(active) < 200000:
+                active[_label_key(old)] = resolved[new]
+            else:
+                counts_capped = True
         for path in deleted_files:
             active[_label_key(path)] = resolved[path]
         return resolved
@@ -1937,8 +1972,11 @@ def _wrap_note(note, max_width, size):
     if current:
         lines.append(current)
     if len(lines) > 3:
+        extra = len(lines) - 3
         lines = lines[:3]
-        lines[2] = _truncate(lines[2], 150).rstrip("…") + "…"
+        lines[2] = (_truncate(lines[2], 120).rstrip("…")
+                    + f"… (+{extra} more caveat lines in "
+                      f"<desc>/stderr)")
     return lines
 
 
@@ -2156,8 +2194,21 @@ def _check_output(output, repo):
                     path = os.path.normpath(
                         os.path.join(os.path.abspath(repo), path))
                 git_dirs.append(os.path.realpath(path))
+    if os.name == "nt":
+        base = os.path.basename(output)
+        if ":" in base or base.endswith((".", " ")):
+            raise RepoFrescoError(
+                f"output {output} uses a Windows alternate "
+                f"data stream or trailing dot/space; choose "
+                f"a plain file name")
     out_real = os.path.realpath(output)
     parts = out_real.split(os.sep)
+    for i in range(len(parts) - 2):
+        if parts[i] == ".git" and parts[i + 1] == "worktrees":
+            raise RepoFrescoError(
+                f"output {output} is inside a linked "
+                f"worktree's git directory; writing there "
+                f"could corrupt that repository")
     for i in range(1, len(parts)):
         candidate = os.sep.join(parts[:i + 1])
         if os.path.isfile(os.path.join(candidate, "HEAD")) \
@@ -2266,10 +2317,17 @@ def _dirty_config_warnings(repo):
     filters configured by the repository)."""
     warnings = []
     top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    if not top and _git_ok(
+            repo, "rev-parse",
+            "--is-bare-repository") != "true":
+        warnings.append(
+            "could not verify uncommitted "
+            ".mailmap/.gitattributes")
     if top:
         dirty = False
+        # git reads only the root .mailmap (and it is pinned
+        # to HEAD's blob); nested .gitattributes do apply.
         pathspecs = [".mailmap", ".gitattributes",
-                     ":(glob)**/.mailmap",
                      ":(glob)**/.gitattributes"]
         state, tracked = _git_query(top, "ls-files", "-s", "-z",
                                     "--", *pathspecs)
@@ -2391,9 +2449,13 @@ def _other_worktree_dirty(repo):
             return True
         skip = _skip_worktree_present(path)
         if skip:
-            return True
-        if skip is None:
+            # Skip bits alone are not dirt (sparse checkout);
+            # report them as their own caveat via a sentinel.
+            unknown = "skip"
+        elif skip is None and unknown is not True:
             unknown = True
+    if unknown == "skip":
+        return "skip"
     return None if unknown else False
 
 
@@ -2452,14 +2514,64 @@ def _skip_worktree_present(repo):
     return False if proc.returncode == 0 else None
 
 
+def _notes_ref(repo):
+    """Configured core.notesRef, or the default namespace."""
+    state, out, rc = _git_query_rc(
+        repo, "config", "--get", "core.notesRef")
+    if state == "ok" and out:
+        return out
+    return "refs/notes/commits"
+
+
 def _notes_present(repo):
-    """True when git notes exist (they are not painted)."""
+    """True when git notes exist (they are not painted),
+    including a custom core.notesRef outside refs/notes/."""
     state, out = _git_query(repo, "for-each-ref",
                             "--format=%(refname)",
                             "refs/notes/")
     if state != "ok":
         return None
-    return bool(out)
+    if out:
+        return True
+    custom = _notes_ref(repo)
+    if custom.startswith("refs/notes/"):
+        return False
+    state, _sha = _git_query(repo, "rev-parse", "--verify",
+                             "-q", custom)
+    return state == "ok"
+
+
+def _local_config_warnings(repo):
+    """Repo-local config that can hide work from the poster:
+    core.excludesFile (untracked files vanish) set in the
+    repository's own config. Global/system excludes are the
+    user's trusted config, like any git command."""
+    state, out, rc = _git_query_rc(
+        repo, "config", "--local", "--get-regexp",
+        r"^(core\.excludesfile|status\.ignoresubmodules)$")
+    if state == "fail" and rc == 1:
+        return []
+    if state != "ok":
+        return ["could not verify local git config that may "
+                "hide untracked files"]
+    if out:
+        return ["repo-local core.excludesFile/"
+                "status.ignoreSubmodules may hide "
+                "uncommitted work"]
+    return []
+
+
+def _attrs_use_lfs(content):
+    """True when a .gitattributes body really assigns
+    filter=lfs (not a comment, not -filter=lfs unset)."""
+    for line in content.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        if "filter=lfs" in tokens[1:]:
+            return True
+    return False
 
 
 def _lfs_configured(repo):
@@ -2480,20 +2592,34 @@ def _lfs_configured(repo):
             repo, "show", f"HEAD:{path}")
         if state != "ok":
             return None
-        if content and "filter=lfs" in content:
+        if content and _attrs_use_lfs(content):
             return True
     if len(attrs) > 20:
         return None  # unchecked remainder: fail closed
     # LFS may have been configured historically and removed at
     # HEAD; pointer blobs in older commits still count as text.
-    state, hit = _git_query(
-        repo, "log", "-1", "--format=%H", "-S", "filter=lfs",
+    state, hits = _git_query(
+        repo, "log", "--full-history", "--format=%H",
+        "-S", "filter=lfs",
         "--no-ext-diff", "--no-textconv",
         "--", ":(top).gitattributes",
         ":(top,glob)**/.gitattributes")
     if state != "ok":
         return None
-    return bool(hit)
+    for sha in (hits or "").splitlines()[:20]:
+        state, listing = _git_query(
+            repo, "ls-tree", "-r", "--name-only", "-z", sha)
+        if state != "ok":
+            return None
+        for path in (listing or "").split("\x00"):
+            if os.path.basename(path) != ".gitattributes":
+                continue
+            state, content = _git_query(
+                repo, "show", f"{sha}:{path}")
+            if state == "ok" and content and \
+                    _attrs_use_lfs(content):
+                return True
+    return False
 
 
 def _sanitize_terminal(text):
@@ -2509,7 +2635,7 @@ def _sanitize_terminal(text):
         ch for ch in text
         if ch in "\u200c\u200d"
         or unicodedata.category(ch) != "Cf")
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", text)
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text)
 
 
 def main(argv=None):
@@ -2638,13 +2764,27 @@ def main(argv=None):
                       f"worktrees/custom refs {verb} not "
                       f"reachable from HEAD and not on the "
                       f"poster", file=sys.stderr)
-            if _git_ok(repo, "rev-parse", "--abbrev-ref",
-                       "HEAD") == "HEAD":
+            abbrev = _git_ok(repo, "rev-parse", "--abbrev-ref",
+                             "HEAD")
+            if abbrev == "HEAD":
                 notes.append("detached HEAD")
                 print("repofresco: warning: detached HEAD; "
                       "the poster covers this commit's history",
                       file=sys.stderr)
+            elif abbrev is None:
+                notes.append("could not verify detached HEAD")
+                print("repofresco: warning: could not verify "
+                      "whether HEAD is detached",
+                      file=sys.stderr)
             top = _git_ok(repo, "rev-parse", "--show-toplevel")
+            if not top and _git_ok(
+                    repo, "rev-parse",
+                    "--is-bare-repository") != "true":
+                notes.append(
+                    "could not verify uncommitted changes")
+                print("repofresco: warning: could not verify "
+                      "uncommitted changes; the poster covers "
+                      "HEAD history only", file=sys.stderr)
             if top:
                 state, dirty_out = _status_query(top)
                 if state == "huge":
@@ -2684,33 +2824,48 @@ def main(argv=None):
                             os.path.realpath(top))
                     except ValueError:
                         pass
+                    # Porcelain paths use "/"; relpath uses
+                    # os.sep (Windows "\\"). Compare both the
+                    # resolved output and the as-written path
+                    # (a symlink inside the repo pointing out
+                    # still shows as an untracked symlink).
+                    out_rels = set()
+                    for candidate in (
+                            os.path.realpath(args.output),
+                            os.path.abspath(args.output)):
+                        try:
+                            rel = os.path.relpath(
+                                candidate, os.path.realpath(top))
+                        except ValueError:
+                            continue
+                        out_rels.add(rel.replace(os.sep, "/"))
                     def is_output(entry):
                         path = entry[3:]
-                        if not out_rel:
-                            return False
-                        # Untracked dirs report as "dir/": the
-                        # output inside one is still just us.
-                        return path == out_rel or \
-                            out_rel.startswith(
+                        return any(
+                            path == rel or rel.startswith(
                                 path.rstrip("/") + "/")
+                            for rel in out_rels)
                     entries = [e for e in entries
                                if not is_output(e)]
                     # A deinitialized submodule reports dirty
                     # in the parent though nothing is
-                    # uncommitted; drop those entries.
-                    kept = []
-                    for entry in entries[:50]:
-                        path = entry[3:]
-                        stage = _git_ok(
-                            top, "ls-files", "-s", "--",
-                            f":(literal){path}")
-                        if stage and \
-                                stage.startswith("160000") and \
-                                not os.path.exists(os.path.join(
-                                    top, path, ".git")):
-                            continue
-                        kept.append(entry)
-                    entries = kept + entries[50:]
+                    # uncommitted; drop those entries. One
+                    # ls-files for the whole index (capped),
+                    # not one call per entry.
+                    state2, stage_out = _git_query(
+                        top, "ls-files", "-s", "-z")
+                    gitlinks = set()
+                    if state2 == "ok" and stage_out:
+                        for rec in stage_out.split("\x00"):
+                            if rec.startswith("160000 ") \
+                                    and "\t" in rec:
+                                gitlinks.add(
+                                    rec.split("\t", 1)[1])
+                    entries = [
+                        e for e in entries
+                        if not (e[3:] in gitlinks and not
+                                os.path.exists(os.path.join(
+                                    top, e[3:], ".git")))]
                     if entries:
                         notes.append(
                             "uncommitted changes not included")
@@ -2719,7 +2874,15 @@ def main(argv=None):
                               "on the poster (HEAD history "
                               "only)", file=sys.stderr)
             other_dirty = _other_worktree_dirty(repo)
-            if other_dirty is None:
+            if other_dirty == "skip":
+                notes.append(
+                    "assume-unchanged/skip-worktree bits in "
+                    "another worktree may hide changes")
+                print("repofresco: warning: "
+                      "assume-unchanged/skip-worktree bits in "
+                      "another worktree may hide uncommitted "
+                      "changes", file=sys.stderr)
+            elif other_dirty is None:
                 notes.append(
                     "could not verify other worktrees' "
                     "uncommitted changes")
@@ -2754,6 +2917,8 @@ def main(argv=None):
             notes_state = _notes_present(repo)
             if notes_state is None:
                 notes.append("could not verify git notes")
+                print("repofresco: warning: could not verify "
+                      "git notes", file=sys.stderr)
             if notes_state:
                 notes.append("git notes not included")
                 print("repofresco: warning: git notes exist "
@@ -2775,6 +2940,8 @@ def main(argv=None):
             if roots is None:
                 notes.append("could not verify root-commit "
                              "count")
+                print("repofresco: warning: could not verify "
+                      "root-commit count", file=sys.stderr)
             if roots is not None and roots > 1:
                 notes.append(f"{roots} root commits "
                              f"(merged orphan histories)")
@@ -2815,9 +2982,11 @@ def main(argv=None):
                       "author/file counts hit the 200,000 cap; "
                       "totals are lower bounds",
                       file=sys.stderr)
-            for warning in _dirty_config_warnings(repo):
+            for warning in _dirty_config_warnings(repo) + \
+                    _local_config_warnings(repo):
                 notes.append(warning)
-                print(f"repofresco: warning: {warning}",
+                print("repofresco: warning: "
+                      + _sanitize_terminal(warning),
                       file=sys.stderr)
             git_warnings = stats.get("git_warnings", [])
             if git_warnings:

@@ -68,9 +68,9 @@ atomic replace, overwrite warnings), config precedence/log levels
 print matrices (static SVG), cache invalidation (no cache),
 concurrency lock (atomic replace; last writer wins), export/import
 (the SVG is the export), A/B testing and research consent (no
-users are experimented on), translation glossary (English docs),
+users are experimented on), translation glossary (zh-TW summary; English is canonical),
 status page/SLA/on-call/DR/multi-region/SOC2/GDPR/bug bounty and
 other enterprise controls (no hosted service, no paid or
 enterprise customers; revisit if that changes), fuzz/mutation/
 coverage gates and backup-restore drill (post-release hardening
-queue), promotion baseline (recorded at release time).
+queue), promotion baseline (recorded in docs/release-ledger.md).

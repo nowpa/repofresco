@@ -20,8 +20,9 @@ to the light theme](examples/demo.gif)
 Zero dependencies: Python 3.9+ standard library plus the `git` binary
 you already have. No network, no telemetry. It reads a local
 repository with read-only git queries (`log`, `rev-parse`,
-`rev-list`, `ls-files`, `for-each-ref`, `worktree list`,
-`hash-object`), never modifies the repository's history or
+`rev-list`, `ls-files`, `ls-tree`, `show`, `for-each-ref`,
+`worktree list`, `status` with filter drivers pinned off,
+`config` reads, `hash-object`), never modifies the repository's history or
 working tree, and writes only the output file you name (via a
 temporary file in the same directory, atomically replaced) —
 which it overwrites if it already exists (and warns first if that
@@ -47,7 +48,10 @@ python3 repofresco.py ~/code/my-project -o my-project.svg
 (On Windows, use `py repofresco.py ...` — `python3` there often
 opens the Microsoft Store instead of running Python.)
 
-Open the SVG in any browser, or embed it in a README:
+Open the SVG in any browser, or embed it in a README. The
+poster shows author names, file paths, and dates from the
+repository — check it before publishing a poster of a private
+repository:
 
 ```markdown
 ![my-project history](my-project.svg)
@@ -76,7 +80,7 @@ until a Marketplace listing is decided:
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0  # full history, or the poster is shallow
-- uses: nowpa/repofresco@b281cf7480ecd6567ff71d67599e39ac49589852 # pin a full SHA
+- uses: nowpa/repofresco@2e82644d715ee96c910e61f593fb4ed2715761dc # pin a full SHA
   with:
     output: poster.svg
     theme: light
@@ -170,7 +174,8 @@ seconds to read (one budget for the whole run).
   worktree copy) and NFC normalization, so the same person under
   two names or emails counts twice unless a `.mailmap` merges
   them, and two people sharing a name count separately.
-  `Co-authored-by:` trailers are not counted.
+  Emails are lowercased for identity, so case variants of one
+  address merge. `Co-authored-by:` trailers are not counted.
 - **Lines** are `git log --numstat` added/deleted. Binary files
   (per HEAD's `.gitattributes`) and gitlinks count as hotspot
   touches with 0 lines. A clean merge adds no lines on top of the
