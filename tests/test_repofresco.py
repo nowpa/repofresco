@@ -16,7 +16,7 @@ SEP = rf._SEP
 def record(sha, author, date, entries=()):
     """One commit in `git log -z --numstat` NUL format. Entries are
     "added\tdeleted\tpath" strings, or ("old", "new") rename pairs."""
-    out = SEP.join([sha, author, date]) + SEP
+    out = SEP.join([sha, author, "a@example.com", date]) + SEP
     for i, e in enumerate(entries):
         if isinstance(e, tuple):
             out += ("\n" if i == 0 else "") + "0\t0\t" + SEP \
@@ -197,11 +197,15 @@ class Render(unittest.TestCase):
         self.assertIn("\u200d", svg)
         self.assertIn("\ufffd", svg)
 
-    def test_wide_title_squeezed_short_title_untouched(self):
+    def test_wide_title_shrinks_font_short_title_untouched(self):
+        # Font-size shrink, not textLength: some SVG renderers
+        # ignore textLength and would overflow the poster.
         stats = rf.compute_stats(rf.demo_commits())
-        self.assertIn("textLength", rf.render_svg("W" * 44, stats))
-        self.assertNotIn("textLength",
-                         rf.render_svg("demo-repository", stats))
+        wide = rf.render_svg("W" * 44, stats)
+        self.assertIn('font-size="26"', wide)
+        self.assertNotIn("textLength", wide)
+        self.assertIn('font-size="44"',
+                      rf.render_svg("demo-repository", stats))
 
     def test_lines_card_never_truncates_digits(self):
         # Must-fix: "+20,987,654,130 /…" hid the deleted count.
@@ -226,11 +230,12 @@ class Render(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
-    def run_cli(self, *args, cwd=None):
+    def run_cli(self, *args, cwd=None, env=None):
         return subprocess.run(
             [sys.executable,
              os.path.join(os.path.dirname(__file__), "..", "repofresco.py"),
-             *args], capture_output=True, text=True, cwd=cwd)
+             *args], capture_output=True, text=True, cwd=cwd,
+            env=env)
 
     def test_demo_writes_svg(self):
         with tempfile.TemporaryDirectory() as td:
@@ -285,7 +290,13 @@ class Cli(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("shallow clone", proc.stderr)
             with open(out, encoding="utf-8") as fh:
-                self.assertIn("history truncated", fh.read())
+                svg = fh.read()
+            self.assertIn("history truncated", svg)
+            # Boundary commit must not inflate counts: git diffs
+            # it against the empty tree, so without exclusion
+            # LINES would read +2 and f.txt would count twice.
+            self.assertIn("+1 / \u22121", svg)
+            self.assertIn("f.txt (1)", svg)
             # The full clone gets no such warning.
             proc = self.run_cli(src, "-o", out)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -298,7 +309,7 @@ class Cli(unittest.TestCase):
                             "--orphan", "fresh"], check=True, env=env)
             proc = self.run_cli(td)
             self.assertEqual(proc.returncode, 2)
-            self.assertIn("other branches", proc.stderr)
+            self.assertIn("other refs", proc.stderr)
             self.assertNotIn("no commits yet", proc.stderr)
 
     def test_non_ascii_repo_end_to_end(self):
@@ -404,7 +415,7 @@ class Cli(unittest.TestCase):
             self.assertIn("is a file", proc.stderr)
             proc = self.run_cli("--demo", "-o", td)
             self.assertEqual(proc.returncode, 2)
-            self.assertIn("that is a directory", proc.stderr)
+            self.assertIn("not a regular file", proc.stderr)
             proc = self.run_cli("--demo", "-o",
                                 os.path.join(td, "no", "p.svg"))
             self.assertEqual(proc.returncode, 2)
@@ -501,7 +512,7 @@ class Cli(unittest.TestCase):
 class ReleaseHygiene(unittest.TestCase):
     def test_huge_title_truncated_everywhere(self):
         svg = rf.render_svg("X" * 5000, rf.compute_stats(rf.demo_commits()))
-        self.assertNotIn("X" * 100, svg)
+        self.assertNotIn("X" * 250, svg)
         ET.fromstring(svg)
 
     def test_no_placeholders_or_secrets_in_tree(self):
@@ -521,3 +532,401 @@ class ReleaseHygiene(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Hardening(unittest.TestCase):
+    """A/B/C audit tickets: trust boundary, scope honesty, and
+    bounded memory. Each must-fix pairs with a must-stay-clean."""
+
+    def mk(self, author="Ada", day="2025-01-06", files=(),
+           renames=(), added=1, deleted=0, sha="x"):
+        return {"sha": sha, "author": author, "email": "",
+                "date": datetime.date.fromisoformat(day),
+                "subject": "", "files": list(files),
+                "renames": list(renames), "added": added,
+                "deleted": deleted}
+
+    def test_git_env_scrubbed_and_config_pinned(self):
+        with mock.patch.dict(os.environ,
+                             {"GIT_DIR": "/elsewhere/.git",
+                              "GIT_WORK_TREE": "/elsewhere",
+                              "GIT_CONFIG_COUNT": "1"}):
+            env = rf._git_env()
+        self.assertNotIn("GIT_DIR", env)
+        self.assertNotIn("GIT_WORK_TREE", env)
+        self.assertNotIn("GIT_CONFIG_COUNT", env)
+        self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
+        self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+        cmd = " ".join(rf._log_command("."))
+        self.assertNotIn("--cc", cmd)  # evil pass only, see below
+        for pin in ["log.showSignature=false", "diff.renames=true",
+                    "log.mailmap=true", "protocol.allow=never",
+                    "--no-textconv", "--no-ext-diff",
+                    "--find-renames"]:
+            self.assertIn(pin, cmd)
+
+    def test_missing_objects_never_fetch(self):
+        with tempfile.TemporaryDirectory() as td:
+            exc = rf._classify_log_failure(
+                td, "fatal: unable to read 0123abcd\n")
+            self.assertIn("never fetches", str(exc))
+            self.assertIn("partial", str(exc))
+
+    def test_rename_chain_is_one_hotspot_recreated_file_is_not(self):
+        # Newest first: c.txt today, renamed b->c, renamed a->b,
+        # created as a.txt. One hotspot with 4 touches.
+        commits = [
+            self.mk(day="2025-01-09", files=["c.txt"]),
+            self.mk(day="2025-01-08", files=["c.txt"],
+                    renames=[("b.txt", "c.txt")]),
+            self.mk(day="2025-01-07", files=["b.txt"],
+                    renames=[("a.txt", "b.txt")]),
+            self.mk(day="2025-01-06", files=["a.txt"]),
+        ]
+        stats = rf.compute_stats(commits)
+        self.assertEqual(stats["hotspots"], [("c.txt", 4)])
+        # Must-stay-clean: a new a.txt created after the rename
+        # is a different file and keeps its own count.
+        commits.insert(0, self.mk(day="2025-01-10",
+                                  files=["a.txt"]))
+        stats = rf.compute_stats(commits)
+        self.assertEqual(dict(stats["hotspots"]),
+                         {"c.txt": 4, "a.txt": 1})
+
+    def test_nfc_nfd_author_merges_non_utf8_stays_distinct(self):
+        nfc = "Caf\u00e9"
+        nfd = "Cafe\u0301"
+        stats = rf.compute_stats([self.mk(author=nfc),
+                                  self.mk(author=nfd)])
+        self.assertEqual(stats["author_count"], 1)
+        stats = rf.compute_stats(
+            [self.mk(author="Ad\udcff"),
+             self.mk(author="Ad\udcfe")])
+        self.assertEqual(stats["author_count"], 2)
+        self.assertTrue(stats["non_utf8_labels"])
+        svg = rf.render_svg("t", stats)
+        ET.fromstring(svg)
+        svg.encode("utf-8")
+
+    def test_long_labels_bounded_but_distinct(self):
+        a = "x" * 5000 + "A"
+        b = "x" * 5000 + "B"
+        stats = rf.compute_stats([self.mk(author=a),
+                                  self.mk(author=b)])
+        self.assertEqual(stats["author_count"], 2)
+        for label, _ in stats["authors"]:
+            self.assertLessEqual(len(label), 256)
+
+    def test_author_dates_bucketed_by_utc_not_local(self):
+        # 2025-01-02T00:30+14:00 is 2025-01-01 in UTC and
+        # happened before 2025-01-01T12:00-12:00 (= Jan 2 UTC);
+        # local dates alone would invert earliest/latest.
+        import datetime as dt
+        early = int(dt.datetime(2025, 1, 2, 0, 30,
+                                tzinfo=dt.timezone(
+                                    dt.timedelta(hours=14))
+                                ).timestamp())
+        late = int(dt.datetime(2025, 1, 1, 12, 0,
+                               tzinfo=dt.timezone(
+                                   dt.timedelta(hours=-12))
+                               ).timestamp())
+        self.assertLess(early, late)
+        commits = rf.parse_log(
+            record("a" * 40, "Ada", str(late))
+            + record("b" * 40, "Ada", str(early)))
+        stats = rf.compute_stats(commits)
+        self.assertEqual(str(stats["first"]), "2025-01-01")
+        self.assertEqual(str(stats["last"]), "2025-01-02")
+
+    def test_token_reader_caps_huge_token(self):
+        import io
+        import queue as queue_mod
+        q = queue_mod.Queue()
+        payload = b"x" * (rf._TOKEN_CAP + 5000) + b"\x00ok\x00"
+        rf._token_reader(io.BytesIO(payload), q)
+        first, second, end = q.get(), q.get(), q.get()
+        self.assertLessEqual(len(first), rf._TOKEN_CAP + 16)
+        self.assertIn("#", first)
+        self.assertEqual(second, "ok")
+        self.assertIsNone(end)
+
+    def test_hotspot_tail_truncation_and_collision_hash(self):
+        stats = rf.compute_stats(rf.demo_commits())
+        tail = "src/" + "deep/" * 12 + "same.py"
+        stats["hotspots"] = [("alpha/" + tail, 5),
+                             ("omega/" + tail, 3)]
+        svg = rf.render_svg("t", stats)
+        self.assertIn("same.py", svg)  # tail kept, not head
+        import re
+        self.assertEqual(
+            len(re.findall(r"#[0-9a-f]{4} \(", svg)), 2)
+
+    def run_cli(self, *args, cwd=None, env=None):
+        return subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..",
+                          "repofresco.py"), *args],
+            capture_output=True, text=True, cwd=cwd, env=env)
+
+    def make_repo(self, td, commits=2):
+        env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                   GIT_AUTHOR_EMAIL="ada@example.com",
+                   GIT_COMMITTER_NAME="Ada",
+                   GIT_COMMITTER_EMAIL="ada@example.com")
+        subprocess.run(["git", "init", "-q", td], check=True,
+                       env=env)
+        for i in range(commits):
+            with open(os.path.join(td, "f.txt"), "w") as fh:
+                fh.write(f"{i}\n")
+            subprocess.run(["git", "-C", td, "add", "."],
+                           check=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-qm",
+                            f"c{i}"], check=True, env=env)
+        return env
+
+    def test_git_dir_env_cannot_hijack_repo_argument(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src")
+            os.mkdir(src)
+            self.make_repo(src)
+            empty = os.path.join(td, "empty")
+            os.mkdir(empty)
+            env = dict(os.environ,
+                       GIT_DIR=os.path.join(src, ".git"),
+                       GIT_WORK_TREE=src)
+            proc = self.run_cli(empty, "-o",
+                                os.path.join(td, "x.svg"),
+                                env=env)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("not a git repository", proc.stderr)
+            # Empty and dash REPO get hints, not silent cwd.
+            proc = self.run_cli("")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("must not be empty", proc.stderr)
+            proc = self.run_cli("-")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("stdout", proc.stderr)
+
+    def test_replace_refs_ignored_and_other_branches_labelled(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.make_repo(td, commits=2)
+            subprocess.run(["git", "-C", td, "replace", "HEAD",
+                            "HEAD~1"], check=True, env=env)
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(td, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("(2 commits,", proc.stdout)
+            subprocess.run(["git", "-C", td, "replace", "-d",
+                            "HEAD"], check=True, env=env)
+            subprocess.run(["git", "-C", td, "checkout", "-qb",
+                            "feature", "HEAD~1"], check=True,
+                           env=env)
+            with open(os.path.join(td, "g.txt"), "w") as fh:
+                fh.write("g\n")
+            subprocess.run(["git", "-C", td, "add", "."],
+                           check=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-qm",
+                            "feature-only"], check=True, env=env)
+            subprocess.run(["git", "-C", td, "checkout", "-q",
+                            "-"], check=True, env=env)
+            proc = self.run_cli(td, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("not reachable from HEAD", proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                self.assertIn("HEAD history only", fh.read())
+
+    def test_linked_worktree_title_is_main_repo(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = os.path.join(td, "main-proj")
+            os.mkdir(proj)
+            env = self.make_repo(proj, commits=1)
+            wt = os.path.join(td, "wt-feature")
+            subprocess.run(["git", "-C", proj, "worktree", "add",
+                            "-q", wt, "-b", "feature"],
+                           check=True, env=env)
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(wt, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                self.assertIn("<title>main-proj ", fh.read())
+
+    def test_bare_unborn_head_hint_is_not_checkout(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src")
+            os.mkdir(src)
+            env = self.make_repo(src, commits=1)
+            bare = os.path.join(td, "bare.git")
+            subprocess.run(["git", "clone", "-q", "--bare", src,
+                            bare], check=True, env=env)
+            subprocess.run(["git", "-C", bare, "symbolic-ref",
+                            "HEAD", "refs/heads/nope"],
+                           check=True, env=env)
+            proc = self.run_cli(bare)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("bare repository", proc.stderr)
+            self.assertIn("symbolic-ref", proc.stderr)
+            self.assertNotIn("check out", proc.stderr)
+
+    def test_evil_merge_lines_count_clean_merge_does_not(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                       GIT_AUTHOR_EMAIL="ada@example.com",
+                       GIT_COMMITTER_NAME="Ada",
+                       GIT_COMMITTER_EMAIL="ada@example.com")
+
+            def git(*args, check=True):
+                return subprocess.run(["git", "-C", td, *args],
+                                      check=check, env=env,
+                                      capture_output=True,
+                                      text=True)
+            subprocess.run(["git", "init", "-q", td], check=True,
+                           env=env)
+            with open(os.path.join(td, "f"), "w") as fh:
+                fh.write("a\nb\nc\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("checkout", "-qb", "side")
+            with open(os.path.join(td, "f"), "w") as fh:
+                fh.write("a\nside\nc\n")
+            git("commit", "-qam", "side")
+            git("checkout", "-q", "-")
+            with open(os.path.join(td, "f"), "w") as fh:
+                fh.write("a\nmain\nc\n")
+            git("commit", "-qam", "main")
+            git("merge", "side", check=False)
+            with open(os.path.join(td, "f"), "w") as fh:
+                fh.write("a\nresolved\nextra\nc\n")
+            git("add", "f")
+            git("commit", "-qm", "merge")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(td, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                svg = fh.read()
+            # base +3, side +1/-1, main +1/-1, evil merge +2/-1
+            self.assertIn("+7 / \u22123", svg)
+
+    def test_deinitialized_submodule_is_not_parent_poster(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = os.path.join(td, "proj")
+            os.mkdir(proj)
+            env = self.make_repo(proj, commits=1)
+            add = subprocess.run(
+                ["git", "-c", "protocol.file.allow=always",
+                 "-C", proj, "submodule", "add", "-q", proj,
+                 "sub"], env=env, capture_output=True, text=True)
+            if add.returncode != 0:
+                self.skipTest("submodule add unavailable: "
+                              + add.stderr.strip()[:200])
+            subprocess.run(["git", "-C", proj, "commit", "-qm",
+                            "add-sub"], check=True, env=env)
+            subprocess.run(["git", "-C", proj, "submodule",
+                            "deinit", "-q", "sub"], check=True,
+                           env=env)
+            proc = self.run_cli(os.path.join(proj, "sub"))
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("not initialized", proc.stderr)
+
+
+class AuditRound2(unittest.TestCase):
+    def run_cli(self, *args, cwd=None, env=None):
+        return subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..",
+                          "repofresco.py"), *args],
+            capture_output=True, text=True, cwd=cwd, env=env)
+
+    def test_clean_merge_counts_every_commit_once(self):
+        # Regression: --cc --numstat swallowed the commit after
+        # a merge and double-counted the merged branch.
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                       GIT_AUTHOR_EMAIL="ada@example.com",
+                       GIT_COMMITTER_NAME="Ada",
+                       GIT_COMMITTER_EMAIL="ada@example.com")
+
+            def git(*args):
+                subprocess.run(["git", "-C", td, *args],
+                               check=True, env=env,
+                               capture_output=True)
+            subprocess.run(["git", "init", "-q", td], check=True,
+                           env=env)
+            with open(os.path.join(td, "f"), "w") as fh:
+                fh.write("base\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("checkout", "-qb", "side")
+            with open(os.path.join(td, "s.txt"), "w") as fh:
+                fh.write("side\n")
+            git("add", ".")
+            git("commit", "-qm", "side")
+            git("checkout", "-q", "-")
+            with open(os.path.join(td, "m.txt"), "w") as fh:
+                fh.write("main\n")
+            git("add", ".")
+            git("commit", "-qm", "main")
+            git("merge", "-q", "--no-edit", "side")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(td, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("(4 commits,", proc.stdout)
+            with open(out, encoding="utf-8") as fh:
+                svg = fh.read()
+            self.assertIn("+3 / \u22120", svg)
+            self.assertIn("s.txt (1)", svg)
+
+    def test_same_name_different_email_are_two_authors(self):
+        mk = lambda email: {
+            "sha": "x", "author": "Sam", "email": email,
+            "date": datetime.date(2025, 1, 6), "subject": "",
+            "files": [], "renames": [], "added": 1,
+            "deleted": 0, "binary": 0}
+        stats = rf.compute_stats([mk("sam@a.example"),
+                                  mk("SAM@a.example"),
+                                  mk("sam@b.example")])
+        self.assertEqual(stats["author_count"], 2)
+        svg = rf.render_svg("t", stats)
+        import re
+        self.assertEqual(
+            len(re.findall(r"Sam#[0-9a-f]{4}", svg)), 2)
+
+    def test_grapheme_truncation_never_splits_emoji(self):
+        family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+        out = rf._truncate(family * 30, 34)
+        self.assertTrue(out.endswith("\u2026"))
+        body = out[:-1]
+        self.assertEqual(body.count(family) * len(family),
+                         len(body))
+        skin = "\U0001f44d\U0001f3fd"
+        out = rf._truncate(skin * 30, 21)
+        self.assertEqual((len(out) - 1) % len(skin), 0)
+        flag = "\U0001f1f9\U0001f1fc"
+        out = rf._truncate(flag * 30, 21)
+        self.assertEqual((len(out) - 1) % len(flag), 0)
+
+    def test_special_output_refused_regular_and_stdout_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            if hasattr(os, "mkfifo"):
+                fifo = os.path.join(td, "poster.fifo")
+                os.mkfifo(fifo)
+                proc = self.run_cli("--demo", "-o", fifo)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("not a regular file", proc.stderr)
+            if os.path.exists("/dev/null"):
+                proc = self.run_cli("--demo", "-o", "/dev/null")
+                self.assertEqual(proc.returncode, 2)
+            out = os.path.join(td, "poster.svg")
+            with open(out, "w") as fh:
+                fh.write("old")
+            proc = self.run_cli("--demo", "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            proc = self.run_cli("--demo", "-o", "-")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("<svg", proc.stdout)
+            # Dash-leading values get the = form hint.
+            proc = self.run_cli("--title", "-foo")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("--title=VALUE", proc.stderr)
+            proc = self.run_cli("--demo", "--title=-foo",
+                                "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)

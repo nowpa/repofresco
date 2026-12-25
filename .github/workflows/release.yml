@@ -20,6 +20,10 @@ jobs:
           python-version: "3.12"
       - name: Run the test suite
         run: python3 -m unittest discover -s tests -v
+      - name: Demo poster matches the committed example byte-for-byte
+        run: |
+          python3 repofresco.py --demo -o poster.svg
+          cmp poster.svg examples/demo.svg
       - name: Verify tag, version, and changelog agree
         env:
           TAG: ${{ github.ref_name }}
@@ -39,7 +43,24 @@ jobs:
           notes = (rest[:nxt.start()] if nxt else rest).strip()
           if not notes:
               sys.exit(f"CHANGELOG.md section for {version} is empty")
-          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          footer = f"""
+
+          ## Install
+
+          Download `repofresco-{version}.zip` below, verify it, and run
+          the single Python file inside (Python 3.9+, zero dependencies):
+
+          ```bash
+          sha256sum -c repofresco-{version}.zip.sha256
+          gh attestation verify repofresco-{version}.zip --repo nowpa/repofresco
+          unzip repofresco-{version}.zip
+          python3 repofresco-{version}/repofresco.py --demo -o poster.svg
+          ```
+
+          Full history: [CHANGELOG.md](https://github.com/nowpa/repofresco/blob/v{version}/CHANGELOG.md)
+          """
+          pathlib.Path("release-notes.md").write_text(
+              notes + footer, encoding="utf-8")
           PY
       - name: Package release zip and checksum
         env:

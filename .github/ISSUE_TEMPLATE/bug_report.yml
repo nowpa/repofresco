@@ -1,0 +1,40 @@
+name: Bug report
+description: A poster renders wrongly, or RepoFresco crashes/errors
+labels: ["bug", "needs-triage"]
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Smallest reproduction
+      description: Exact command and repository shape. Never attach private history; a synthetic repro is enough.
+      placeholder: python3 repofresco.py ~/code/my-project -o poster.svg
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: Include the full stderr output.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: exit-code
+    attributes:
+      label: Exit code
+      placeholder: "2"
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions (RepoFresco / Python / git / OS)
+      description: "repofresco.py --version, python3 --version, git --version, and your OS."
+      placeholder: "0.1.1 / Python 3.12 / git 2.43 / Ubuntu 24.04"
+    validations:
+      required: true

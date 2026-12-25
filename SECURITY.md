@@ -4,9 +4,13 @@
 
 Only the latest release is supported.
 
-RepoFresco is zero-dependency, makes no network calls, and only reads
-commit metadata from a local repository via `git log`; it never
-modifies the repository it paints. A crafted repository (author
+RepoFresco is zero-dependency and makes no network calls: it reads a
+local repository with read-only git queries, scrubs `GIT_*`
+environment variables, disables lazy fetching (a partial clone errors
+instead of fetching), pins git settings that could run commands or
+change numbers, and never modifies the repository's history or
+working tree. It writes only the output file named with `-o`,
+overwriting it if it exists. A crafted repository (author
 names, filenames, timestamps) that crashes it, hangs it, or injects
 markup/script into the generated SVG is a security bug, not just a
 bug — posters get embedded in READMEs and web pages.

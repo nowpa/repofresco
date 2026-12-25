@@ -1,0 +1,17 @@
+name: Question
+description: Ask how to use RepoFresco or how a number is counted
+labels: ["question", "needs-triage"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Include the command you ran and what you expected, if relevant. See SUPPORT.md first.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions (RepoFresco / Python / git / OS)
+    validations:
+      required: false

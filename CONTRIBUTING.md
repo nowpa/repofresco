@@ -18,11 +18,20 @@ code actually does — no claim without a test or a runnable example.
 If the demo output changes, regenerate `examples/demo.svg` with
 `python3 repofresco.py --demo -o examples/demo.svg`.
 
+## Labels
+
+[`.github/labels.yml`](.github/labels.yml) is the versioned source of
+truth for issue labels; the maintainer syncs it to GitHub with
+`gh label create`/`gh label edit` when it changes (GitHub does not
+apply the file automatically).
+
 ## Maintainer releases
 
-Bump `__version__` in `repofresco.py`, move the `## Unreleased` notes
-in `CHANGELOG.md` under the new version, run the full test suite,
-then push a matching `vX.Y.Z` tag. The release workflow re-runs the
+Bump `__version__` in `repofresco.py` (dropping the `.dev0` suffix),
+move the `## Unreleased` notes in `CHANGELOG.md` under the new
+version with its date, update the test count in `README.md` and
+`CHANGELOG.md`, regenerate `examples/demo.svg` if the demo changed,
+run the full test suite, then push a matching `vX.Y.Z` tag. The release workflow re-runs the
 tests, verifies that the tag, `--version`, and changelog section
 agree, packages the zip and its SHA-256 checksum, attests the zip's
 build provenance, and creates the GitHub release. Do not create the
@@ -31,7 +40,9 @@ release by hand first.
 ## Bug reports
 
 Open an issue with the smallest repository (or `git log` shape) that
-reproduces the problem, the command you ran, and what you expected.
+reproduces the problem, the command you ran, stderr, the exit code,
+and your RepoFresco/Python/git versions (the bug form asks for all
+of these).
 Never attach a private repository's history; a synthetic repro is
 enough.
 

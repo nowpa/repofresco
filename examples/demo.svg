@@ -1,12 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img">
 <title>demo-repository — git history poster</title>
+<desc>Git history poster for demo-repository: 170 commits by 4 authors, 2025-01-08 to 2025-10-11 (author dates, UTC).</desc>
 <rect width="1200" height="630" fill="#171310"/>
 <rect x="0" y="0" width="1200" height="8" fill="#e07a5f"/>
 <text x="56" y="78" font-size="44" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">demo-repository</text>
 <text x="56" y="112" font-size="17" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-01-08 → 2025-10-11   ·   painted by RepoFresco</text>
 <rect x="56" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="74.0" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">COMMITS</text>
-<text x="74.0" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">170</text>
+<text x="74" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">COMMITS</text>
+<text x="74" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">170</text>
 <rect x="277" y="136" width="205" height="84" rx="12" fill="#221c17"/>
 <text x="294.8" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">AUTHORS</text>
 <text x="294.8" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">4</text>
@@ -14,14 +15,14 @@
 <text x="515.6" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">ACTIVE DAYS</text>
 <text x="515.6" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">111</text>
 <rect x="718" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="736.4000000000001" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LONGEST STREAK</text>
-<text x="736.4000000000001" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">5d</text>
+<text x="736.4" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LONGEST STREAK</text>
+<text x="736.4" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">5d</text>
 <rect x="939" y="136" width="205" height="84" rx="12" fill="#221c17"/>
 <text x="957.2" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LINES</text>
 <text x="957.2" y="200" font-size="20" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
 <rect x="56" y="248" width="660" height="250" rx="12" fill="#221c17"/>
 <text x="78" y="282" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">RHYTHM</text>
-<text x="694" y="282" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">commits per week</text>
+<text x="694" y="282" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">commits per week (bucket start)</text>
 <rect x="80.5" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-06: 4</title></rect>
 <rect x="95.9" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-13: 4</title></rect>
 <rect x="111.3" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-20: 6</title></rect>
@@ -79,7 +80,7 @@
 <text x="762" y="411" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Chia</text>
 <rect x="762" y="416" width="251.6" height="7" rx="3.5" fill="#f2cc8f"/>
 <text x="1122" y="411" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">41</text>
-<text x="56" y="522" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">FILE HOTSPOTS</text>
+<text x="56" y="522" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">FILE HOTSPOTS (top 3 of 8 files)</text>
 <text x="56" y="550" font-size="16" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">src/db.py (58)   ·   src/util.py (51)   ·   pyproject.toml (51)</text>
-<text x="56" y="584" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">busiest day 2025-03-14 (5 commits)   ·   first commit 2025-01-08   ·   latest 2025-10-11</text>
+<text x="56" y="584" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">busiest day 2025-03-14 (5 commits)   ·   earliest author date 2025-01-08   ·   latest author date 2025-10-11 (UTC)</text>
 </svg>

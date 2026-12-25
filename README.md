@@ -1,19 +1,34 @@
 # RepoFresco
 
 **Your repo's history, painted as a poster.** Point it at a local git
-repository and it renders a single 1200×630 SVG — the size social
-previews and README banners want — with the project's rhythm, its
-authors, its file hotspots, and its busiest day.
+repository and it renders a single 1200×630 SVG banner with the
+project's rhythm, its authors, its file hotspots, and its busiest day.
 
-![RepoFresco demo poster](examples/demo.svg)
+![RepoFresco demo poster, rendered from synthetic sample data](examples/demo.svg)
+
+*The poster above is synthetic demo data, not a real repository.
+Reproduce it byte-for-byte with
+`python3 repofresco.py --demo -o examples/demo.svg`.*
 
 [![CI](https://github.com/nowpa/repofresco/actions/workflows/ci.yml/badge.svg)](https://github.com/nowpa/repofresco/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nowpa/repofresco)](https://github.com/nowpa/repofresco/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Zero dependencies: Python 3.9+ standard library plus the `git` binary
-you already have. No network, no telemetry, read-only — it runs
-`git log` and writes one SVG file.
+you already have. No network, no telemetry. It reads a local
+repository with read-only git queries (`log`, `rev-parse`,
+`rev-list`, `ls-files`, `status`), never modifies the repository's
+history or working tree, and writes only the output file you name —
+which it overwrites if it already exists (and warns first if that
+file is tracked by git or is a symlink; FIFO/device outputs are
+refused). A partial clone is never lazy-fetched: if objects are
+missing, it errors and tells you instead of using the network.
+
+> GitHub social previews only accept PNG/JPG/GIF uploads (1280×640
+> recommended), so the SVG cannot be uploaded there directly.
+> Convert it first, e.g. `rsvg-convert -w 1280 -h 640 poster.svg -o
+> poster.png` (librsvg) or open it in a browser/Inkscape and export
+> PNG. The SVG embeds directly in READMEs and web pages as-is.
 
 ## See it in 10 seconds
 
@@ -33,23 +48,61 @@ Open the SVG in any browser, or embed it in a README:
 ![my-project history](my-project.svg)
 ```
 
+### One file, no clone
+
+RepoFresco is a single Python file. Download just it from a release
+tag and run it, copy it into your own repository, or put it on your
+`PATH`:
+
+```bash
+curl -LO https://raw.githubusercontent.com/nowpa/repofresco/v0.1.1/repofresco.py
+python3 repofresco.py ~/code/my-project -o my-project.svg
+# optional, long-term use:
+install -m 755 repofresco.py ~/.local/bin/repofresco
+repofresco ~/code/my-project -o my-project.svg
+```
+
+### Release zip, checksum, attestation
+
+Each [release](https://github.com/nowpa/repofresco/releases) ships a
+zip of the tagged tree plus its SHA-256. Verify before trusting it:
+
+```bash
+# replace X.Y.Z with the release version
+sha256sum -c repofresco-X.Y.Z.zip.sha256        # Linux/macOS
+# Windows PowerShell: Get-FileHash repofresco-X.Y.Z.zip -Algorithm SHA256
+gh attestation verify repofresco-X.Y.Z.zip --repo nowpa/repofresco
+unzip repofresco-X.Y.Z.zip
+python3 repofresco-X.Y.Z/repofresco.py --demo -o poster.svg
+```
+
 ## Usage
 
 ```bash
 python3 repofresco.py [REPO] [-o OUTPUT] [--title NAME] [--demo]
+python3 repofresco.py --version
 ```
 
 | Option | Meaning |
 |---|---|
-| `REPO` | Path to a git repository (default: current directory) |
+| `REPO` | Path to a git repository (default: current directory). Paints HEAD's history; see limitations |
 | `-o, --output` | Output SVG path (default `repofresco.svg`; `-` for stdout) |
-| `--title` | Poster title (default: the repository's name, even when run from a subdirectory or pointed at a bare clone) |
+| `--title` | Poster title (default: the repository's name — also from a subdirectory, a linked worktree, the `.git` directory, or a bare clone) |
 | `--demo` | Render deterministic synthetic data instead of a repo (takes no `REPO` argument) |
+| `--version` | Print the version and exit |
+
+A value starting with `-` needs the `=` form: `--title=-foo`,
+`--output=-x.svg`.
 
 Exit code is `0` on success and `2` with a plain-language message
-(and the next step to try) for a missing path, a file passed as the
-repository, a non-repository, a repository with no commits yet, an
-unwritable output path, or `--demo` combined with a `REPO`.
+(and the next step to try) for, among others: a missing path, an
+empty or `-` REPO, a file passed as the repository, a
+non-repository, a repository with no commits yet, an unborn HEAD, a
+deinitialized submodule, a partial clone with missing objects, a
+repository git refuses (dubious ownership), an unwritable or
+non-regular output path, `--demo` combined with a `REPO`, an unknown
+flag, a missing `git` binary, or a history that takes over 120
+seconds to read.
 
 ## What's on the poster
 
@@ -57,32 +110,75 @@ unwritable output path, or `--demo` combined with a `REPO`.
   daily streak, lines added/deleted
 - **Rhythm** — commits per week (per month, then per year or
   grouped years, as the span grows), empty periods kept visible so
-  gaps tell their story; hovering a bar shows its date and count.
-  One outlier timestamp (an imported 1970 commit, a clock-skewed
-  far-future date) widens the buckets instead of stretching the
-  chart into hundreds of invisible bars
-- **Authors** — top 6 by commit count
-- **File hotspots** — the 3 most-touched files
-- **Milestones** — busiest day, first and latest commit
+  gaps tell their story; hovering a bar shows its bucket start and
+  count. One outlier timestamp (an imported 1970 commit, a
+  clock-skewed far-future date) widens the buckets instead of
+  stretching the chart into hundreds of invisible bars
+- **Authors** — top 6 by commit count (labelled with the total
+  when there are more)
+- **File hotspots** — the 3 most-touched files (labelled with the
+  total file count when there are more)
+- **Milestones** — busiest day, earliest and latest author date
+
+## How the numbers are counted
+
+- **Scope:** commits reachable from HEAD only. Commits that exist
+  only on other branches, tags, remote-tracking branches, or the
+  stash are not painted; RepoFresco warns and labels the poster
+  when it finds any. Replace refs are ignored — the raw objects
+  are painted, not the replaced view.
+- **Dates** are author dates (not committer dates), bucketed by
+  UTC calendar day, so earliest/latest/active-days/streak/rhythm
+  can differ by a day from the author's local date. Busiest-day
+  ties go to the earliest day; top-author/hotspot ties keep the
+  order first seen walking newest-first.
+- **Authors** are identified by (name, email) after `.mailmap`
+  rewriting (HEAD's committed `.mailmap` wins over a dirty
+  worktree copy) and NFC normalization, so the same person under
+  two names or emails counts twice unless a `.mailmap` merges
+  them, and two people sharing a name count separately.
+  `Co-authored-by:` trailers are not counted.
+- **Lines** are `git log --numstat` added/deleted. Binary files
+  (per HEAD's `.gitattributes`) and gitlinks count as hotspot
+  touches with 0 lines. A clean merge adds no lines on top of the
+  branch commits; an "evil merge" (extra edits in the resolution)
+  counts its combined-diff lines and files. Generated, vendored,
+  and lock files are counted like any other file — nothing is
+  excluded by `.gitattributes` linguist markers. A mode-only
+  change still counts as touching the file.
+- **Hotspots** count each file at most once per commit. Renames
+  are followed to the final name, so a rename chain is one
+  hotspot; copies are not followed (the source keeps its own
+  history).
+- **Shallow clones:** the poster is labelled "history truncated",
+  and the boundary commit's file/line counts are excluded (git
+  would diff it against the empty tree and inflate the numbers);
+  the commit itself still counts.
 
 ## How it compares
 
-Checked 2026-12-25 against the projects people usually reach for:
+Checked 2026-12-25 against the projects people usually reach for.
+This is a selection, not an exhaustive survey:
 
-| | RepoFresco | [Gource](https://github.com/acaudwell/Gource) | [gitinspector](https://github.com/ejwa/gitinspector) | [github-readme-stats](https://github.com/anuraghazra/github-readme-stats) |
-|---|---|---|---|---|
-| Output | one static 1200×630 SVG poster | animated video of the tree growing | statistical report (text/HTML/XML/JSON) | dynamic SVG stat cards |
-| Input | any local git repo, incl. private/bare | local repo (or log file) | local repo | GitHub account via API |
-| Install | one Python file, zero dependencies | native binary + OpenGL/ffmpeg to record | Python package | hosted service / self-hosted server |
-| Network | none, ever | none | none | required (GitHub API) |
-| Best at | a shareable banner for a README or social preview | watching a project grow over time | deep per-author statistics | always-fresh profile cards |
+| | RepoFresco | [Gource](https://github.com/acaudwell/Gource) | [gitinspector](https://github.com/ejwa/gitinspector) | [git-stats](https://github.com/IonicaBizau/git-stats) | [github-readme-stats](https://github.com/anuraghazra/github-readme-stats) |
+|---|---|---|---|---|---|
+| Output | one static 1200×630 SVG poster | real-time OpenGL animation of the tree growing (video needs PPM output + ffmpeg) | statistical report (text/HTML/XML/JSON) | terminal contribution calendar and author charts | dynamic SVG stat cards |
+| Input | any local git repo, incl. private/bare (complete history; partial clones must be fetched first) | local repo (git, SVN, Hg, Bzr) or log file | local repo | local repo, tracked via a post-commit hook data store | GitHub account via API |
+| Install | one Python file, zero dependencies | native binary + OpenGL (ffmpeg only to record) | Debian `apt`, npm/`npx`, Docker, or source | npm package + git hook setup | hosted service / self-hosted server / GitHub Action |
+| Network | none, ever | none | none for text/JSON; default HTML loads external jQuery (use `htmlembedded` for offline) | none | required (GitHub API) |
+| Best at | a shareable banner for a README | watching a project grow over time | deep per-author statistics | a local contributions calendar in your terminal | always-fresh profile cards |
 
-Honest trade-offs: RepoFresco is a snapshot, not a movie (Gource) or
-an audit (gitinspector), and it never updates itself
-(github-readme-stats does, at the cost of sending your stats through
-a service and only seeing public GitHub data). If you want one file
-you can embed anywhere, generated offline from a repo only you can
-see, that is the niche this fills.
+Honest trade-offs: RepoFresco is a snapshot, not a movie (Gource),
+an audit (gitinspector), a calendar (git-stats), and it never
+updates itself. github-readme-stats does update itself; its
+public instance only sees public data and is best-effort, while
+self-hosting or its GitHub Action with your own token can include
+private repositories — at the cost of running that machinery.
+Note the upstream github-readme-stats repository states it is no
+longer maintained and points to a maintained fork,
+[GitHub Stats Extended](https://github.com/stats-organization/github-stats-extended).
+If you want one file you can embed anywhere, generated offline
+from a repo only you can see, that is the niche RepoFresco fills.
 
 ## Known limitations
 
@@ -90,31 +186,63 @@ Honest list, not fine print:
 
 - Local repositories only — no GitHub API, no stars/issues/PRs.
   (That's also why it works offline and on private code.)
-- Author identity is the git author name after `.mailmap`
-  rewriting; the same person committing under two names counts
-  twice unless a `.mailmap` merges them.
-- Merge commits contribute no file changes (git's default
-  `--numstat` behaviour), so hotspots reflect non-merge work.
-- One fixed dark theme and layout for now; themes and PNG export
-  are on the roadmap.
-- Very large histories are read in full; `git log` is given 120
-  seconds before giving up.
+- HEAD's history only (see counting rules above); check out the
+  branch you want painted.
+- Dates are author dates in UTC, as described above. A future
+  author date (clock skew, crafted history) is painted as-is and
+  warned about, not corrected.
+- One fixed dark theme and layout; there is no PNG export and no
+  theme option. Convert the SVG externally for PNG (see the
+  social-preview note at the top).
+- Very large histories are streamed and aggregated, so memory
+  grows with distinct authors/files/days, not with commit count;
+  `git log` still gets 120 seconds before giving up, with a
+  progress counter on a terminal. Author/file labels longer than
+  256 characters are stored truncated with a hash suffix.
 - Author dates outside the year range 0001–9999 (imported or
   crafted histories) are clamped to that range instead of
   dropping the commit, so the poster never claims a repository
   with commits is empty.
 - A shallow clone only contains part of the history: RepoFresco
-  warns on stderr and labels the poster "history truncated" rather
-  than presenting it as the whole story (`git fetch --unshallow`
-  first for a complete poster). Bare repositories work; an unborn
-  HEAD (fresh orphan branch) is reported as such, not as an empty
-  repository.
+  warns on stderr and labels the poster "history truncated"
+  (`git fetch --unshallow` first for a complete poster). A
+  partial (blobless/treeless) clone with missing objects is an
+  error, never a silent fetch — fetch the missing history
+  yourself (a full clone is the reliable way) and retry. Bare
+  repositories work; an unborn HEAD (fresh orphan branch) is
+  reported as such, not as an empty repository.
+- Non-UTF-8 author/file names are counted distinctly but shown
+  with `�` on the poster, with a warning.
+- Uncommitted `.mailmap`/`.gitattributes` can still influence
+  names and binary detection where HEAD has no committed
+  version; RepoFresco warns when it sees them. Repository config
+  and environment cannot redirect or execute anything: `GIT_*`
+  variables are scrubbed and the git settings that affect
+  numbers or run commands are pinned.
+- Tested on Ubuntu, Windows, and macOS with Python 3.9 and 3.12
+  (plus 3.13 on Ubuntu) in CI. `git` 2.40+ is recommended (older
+  git may read binary/text attributes from the worktree instead
+  of HEAD's tree).
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 33 tests
+python3 -m unittest discover -s tests   # 51 tests
+python3 repofresco.py --demo -o poster.svg
 ```
+
+`main` may contain unreleased work: `--version` then reports a
+`.dev0` version, and [CHANGELOG.md](CHANGELOG.md) lists it under
+`## Unreleased`. The latest release is what the Release badge
+above shows.
+
+## Community
+
+- [Contributing](CONTRIBUTING.md) — tests, claims discipline,
+  release process
+- [Support](SUPPORT.md) — where to ask questions and report bugs
+- [Security](SECURITY.md) — private vulnerability reporting
+- [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## License
 

@@ -12,3 +12,6 @@ credentials*.json
 dist/
 repofresco.svg
 poster.svg
+self.svg
+my-project.svg
+release-notes.md

@@ -15,8 +15,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
         python-version: ["3.9", "3.12"]
+        include:
+          - os: ubuntu-24.04
+            python-version: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,8 +33,8 @@ jobs:
           python -c "import subprocess,sys,xml.etree.ElementTree as ET;
           subprocess.run([sys.executable,'repofresco.py','--demo','-o','poster.svg'],check=True);
           ET.parse('poster.svg');
-          a=open('poster.svg','rb').read().replace(b'\r\n',b'\n');
-          b=open('examples/demo.svg','rb').read().replace(b'\r\n',b'\n');
+          a=open('poster.svg','rb').read();
+          b=open('examples/demo.svg','rb').read();
           sys.exit(0 if a==b else 'demo output differs from examples/demo.svg')"
       - name: Poster of this repository itself
         run: python repofresco.py . -o self.svg

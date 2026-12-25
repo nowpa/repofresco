@@ -20,6 +20,8 @@ spam, or repeated disruption after being asked to stop.
 
 Maintainers may edit or remove content, close issues or pull
 requests, and restrict participation when this code is broken.
-Report a problem through a repository issue unless it involves
-private information or security; for those, use the private channel
-in `SECURITY.md`.
+Report a problem through a
+[repository issue](https://github.com/nowpa/repofresco/issues/new/choose)
+unless it involves private information or security; for those, use
+the private channel in [SECURITY.md](SECURITY.md) (GitHub private
+vulnerability reporting) so details stay private.
