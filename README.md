@@ -80,7 +80,7 @@ until a Marketplace listing is decided:
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0  # full history, or the poster is shallow
-- uses: nowpa/repofresco@2e82644d715ee96c910e61f593fb4ed2715761dc # pin a full SHA
+- uses: nowpa/repofresco@5862d1f3d05bd99632ebba31de950020b3c39573 # pin a full SHA
   with:
     output: poster.svg
     theme: light
