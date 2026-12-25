@@ -2663,10 +2663,12 @@ def _local_config_warnings(repo):
         elif key == "status.ignoresubmodules" and \
                 value.lower() not in ("none", ""):
             risky.append(key)
-        elif key == "core.filemode" and \
+        elif key == "core.filemode" and os.name != "nt" and \
                 value.lower() in ("false", "no", "off", "0"):
+            # fileMode=false is the Windows default, not a
+            # hiding trick there.
             risky.append(key)
-        elif key == "core.ignorecase" and \
+        elif key == "core.ignorecase" and os.name != "nt" and \
                 value.lower() in ("true", "yes", "on", "1"):
             risky.append(key)
     if risky:
@@ -2935,7 +2937,7 @@ def main(argv=None):
                           "verify uncommitted changes; the "
                           "poster covers HEAD history only",
                           file=sys.stderr)
-                elif dirty_out:
+                elif True:
                     tokens = [e for e in
                               dirty_out.split("\x00") if e]
                     entries, i = [], 0
