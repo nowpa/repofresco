@@ -563,7 +563,6 @@ def other_ref_commits(repo):
                                "refs/remotes/")):
             continue  # covered by the rev-list flags below
         if refname == "refs/stash" or \
-                refname.startswith("refs/stash/") or \
                 refname.startswith(_NON_HISTORY_REF_PREFIXES):
             continue
         # Only refs that peel to a commit can hold history; a
@@ -1889,7 +1888,7 @@ def render_svg(title, stats, note=None, theme="dark"):
     bg, panel = pal["bg"], pal["panel"]
     ink, muted = pal["ink"], pal["muted"]
     label, buckets = stats["rhythm"]
-    caveat = (f" Caveats: {_esc(note, 600)}." if note else "")
+    caveat = (f" Caveats: {_esc(note, 2000)}." if note else "")
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" '
         f'height="{H}" viewBox="0 0 {W} {H}" role="img" '
@@ -2330,6 +2329,9 @@ def _skip_worktree_present(repo):
     """True/False/None: assume-unchanged / skip-worktree bits
     hide uncommitted changes from `git status`. Scanned as a
     stream with early exit so a huge index is never buffered."""
+    if _git_ok(repo, "rev-parse",
+               "--is-bare-repository") == "true":
+        return False  # no worktree, no hidden changes
     timeout = _query_timeout()
     if timeout is None:
         return None
@@ -2407,7 +2409,14 @@ def _lfs_configured(repo):
             return True
     if len(attrs) > 20:
         return None  # unchecked remainder: fail closed
-    return False
+    # LFS may have been configured historically and removed at
+    # HEAD; pointer blobs in older commits still count as text.
+    state, hit = _git_query(
+        repo, "log", "-1", "--format=%H", "-S", "filter=lfs",
+        "--", ".gitattributes", ":(glob)**/.gitattributes")
+    if state != "ok":
+        return None
+    return bool(hit)
 
 
 def _sanitize_terminal(text):
@@ -2650,6 +2659,14 @@ def main(argv=None):
                       "changes in another worktree are not on "
                       "the poster", file=sys.stderr)
             skip = _skip_worktree_present(repo)
+            if skip is None:
+                notes.append(
+                    "could not verify assume-unchanged/"
+                    "skip-worktree bits")
+                print("repofresco: warning: could not verify "
+                      "assume-unchanged/skip-worktree bits; "
+                      "hidden uncommitted changes may exist",
+                      file=sys.stderr)
             if skip:
                 notes.append(
                     "assume-unchanged/skip-worktree files may "
