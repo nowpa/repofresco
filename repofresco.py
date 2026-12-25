@@ -435,6 +435,22 @@ def _token_reader(stream, out_queue):
         out_queue.put(None)
 
 
+def _diff_driver_pins(repo):
+    """Pin every configured diff driver's binary flag off, so a
+    repo config `diff.<driver>.binary=true` plus a .gitattributes
+    `diff=<driver>` cannot silently zero the line counts."""
+    out = _git_ok(repo, "config", "--get-regexp",
+                  r"^diff\..*\.binary$")
+    pins = []
+    if out:
+        for line in out.splitlines():
+            key = line.split()[0] if line.split() else ""
+            if key.startswith("diff.") and \
+                    key.endswith(".binary"):
+                pins.append(f"{key}=false")
+    return pins
+
+
 def _log_command(repo):
     # %aN/%aE (not %an/%ae): respect .mailmap, so a renamed
     # author is not counted as two people on their own poster;
@@ -448,11 +464,14 @@ def _log_command(repo):
     # rename detection on, copy detection off (a copy's source
     # keeps its own hotspot history).
     fmt = "%x00".join(["%H", "%aN", "%aE", "%at"]) + "%x00"
-    return _git_cmd(repo, "log", "--numstat", "-z", "--no-color",
+    cmd = _git_cmd(repo, "log", "--numstat", "-z", "--no-color",
                     "--no-diff-merges", "--topo-order",
                     "--no-ext-diff", "--no-textconv",
                     "--find-renames=50%",
                     f"--pretty=format:{fmt}")
+    for pin in _diff_driver_pins(repo):
+        cmd[2:2] = ["-c", pin]
+    return cmd
 
 
 def _segment_reader(stream, out_queue):
@@ -565,16 +584,6 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
     def finish(cur):
         if cur is None or cur["sha"] in boundary_shas:
             return None
-        # Combined raw shows a resolution rename as AA new +
-        # DD old; exactly one of each is treated as rename
-        # lineage (documented heuristic).
-        added_files = cur.pop("added_files", [])
-        deleted_files = cur.pop("deleted_files", [])
-        if len(added_files) == 1 and len(deleted_files) == 1:
-            cur["renames"].append(
-                (deleted_files[0], added_files[0]))
-            cur["files"] = [f for f in cur["files"]
-                            if f != deleted_files[0]]
         if not cur["files"] and not cur["added"] \
                 and not any(cur["deleted_cols"]):
             return None
@@ -1521,16 +1530,19 @@ def _check_output(output, repo):
                 git_dirs.append(os.path.realpath(path))
     out_real = os.path.realpath(output)
     parts = out_real.split(os.sep)
-    for i, part in enumerate(parts):
-        if part.casefold() == ".git":
-            candidate = os.sep.join(parts[:i + 1])
-            if os.path.isfile(os.path.join(candidate, "HEAD")) \
-                    and os.path.isfile(os.path.join(
-                        candidate, "config")):
-                raise RepoFrescoError(
-                    f"output {output} is inside a .git "
-                    f"directory; writing there could corrupt "
-                    f"that repository")
+    for i in range(1, len(parts)):
+        candidate = os.sep.join(parts[:i + 1])
+        if os.path.isfile(os.path.join(candidate, "HEAD")) \
+                and os.path.isfile(os.path.join(
+                    candidate, "config")) \
+                and os.path.isdir(os.path.join(
+                    candidate, "objects")) \
+                and os.path.isdir(os.path.join(
+                    candidate, "refs")):
+            raise RepoFrescoError(
+                f"output {output} is inside a git directory "
+                f"({candidate}); writing there could corrupt "
+                f"that repository")
     for git_dir in git_dirs:
         if out_real.casefold() == git_dir.casefold() or \
                 out_real.casefold().startswith(
@@ -1634,7 +1646,7 @@ def _dirty_config_warnings(repo):
         tracked = _git_ok(top, "ls-files", "-s", "-z", "--",
                           *pathspecs)
         if tracked:
-            for entry in tracked.split("\x00"):
+            for entry in tracked.split("\x00")[:40]:
                 if "\t" not in entry:
                     continue
                 meta, path = entry.split("\t", 1)
@@ -1643,6 +1655,16 @@ def _dirty_config_warnings(repo):
                     continue
                 head_blob = _git_ok(top, "rev-parse", "-q",
                                     "--verify", f"HEAD:{path}")
+                full = os.path.join(top, path)
+                try:
+                    import stat as stat_mod
+                    if not stat_mod.S_ISREG(
+                            os.lstat(full).st_mode):
+                        dirty = True
+                        continue
+                except OSError:
+                    dirty = True
+                    continue
                 current = _git_ok(
                     top, "hash-object", "--no-filters", "--",
                     path)
@@ -1827,6 +1849,13 @@ def main(argv=None):
         print(f"repofresco: error: {exc}", file=sys.stderr)
         return 2
 
+    # Re-check right before writing: the output path may have
+    # been swapped (symlink retargeted) while history was read.
+    try:
+        _check_output(args.output, "." if args.demo else repo)
+    except RepoFrescoError as exc:
+        print(f"repofresco: error: {exc}", file=sys.stderr)
+        return 2
     svg = render_svg(title, stats,
                      note="; ".join(notes) or None)
     if args.output == "-":
