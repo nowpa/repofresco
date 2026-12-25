@@ -81,6 +81,9 @@ _GIT_CONFIG = [
     "i18n.logOutputEncoding=UTF-8",
     "i18n.commitEncoding=UTF-8",
     "diff.renameLimit=1000",
+    "diff.algorithm=myers",
+    "diff.indentHeuristic=true",
+    "log.showRoot=true",
     # HEAD's committed .mailmap wins over a dirty worktree copy;
     # an extra mailmap.file from repo config is disabled.
     "mailmap.blob=HEAD:.mailmap",
@@ -100,6 +103,8 @@ def _git_env():
         # dirty .gitattributes (git >= 2.40; older git ignores
         # this and may use the worktree file).
         "GIT_ATTR_SOURCE": "HEAD",
+        # Grafts silently truncate history like replace refs.
+        "GIT_GRAFT_FILE": "/dev/null",
         "LC_ALL": "C",
         "LANGUAGE": "C",
     })
@@ -288,8 +293,15 @@ def other_ref_commits(repo):
     """Commits on branches/tags/remotes/stash that HEAD cannot
     reach. The poster paints HEAD's history; unmerged work must
     be labelled, not silently omitted."""
+    heads = []
+    listing = _git_ok(repo, "worktree", "list", "--porcelain")
+    if listing:
+        for line in listing.splitlines():
+            if line.startswith("HEAD "):
+                heads.append(line[5:].strip())
     out = _git_ok(repo, "rev-list", "--count", "--branches",
-                  "--tags", "--remotes", "--not", "HEAD")
+                  "--tags", "--remotes", *heads,
+                  "--not", "HEAD")
     try:
         return int(out) if out is not None else 0
     except ValueError:
@@ -326,8 +338,11 @@ def _validate_repo(repo):
     # parent repo; git would happily paint the parent instead.
     top = _git_ok(repo, "rev-parse", "--show-toplevel")
     if top:
-        rel = os.path.relpath(os.path.realpath(repo),
-                              os.path.realpath(top))
+        try:
+            rel = os.path.relpath(os.path.realpath(repo),
+                                  os.path.realpath(top))
+        except ValueError:
+            rel = ".."  # different Windows drive: not inside
         if rel not in (".", "") and not rel.startswith("..") \
                 and not os.path.exists(os.path.join(repo, ".git")):
             stage = _git_ok(top, "ls-files", "-s", "--", rel)
@@ -462,7 +477,7 @@ def _segment_reader(stream, out_queue):
         out_queue.put(None)
 
 
-def _git_stream(repo, cmd, deadline, reader):
+def _git_stream(repo, cmd, deadline, reader, warnings=None):
     """Yield items from a git subprocess, enforcing the shared
     deadline and classifying failures as RepoFrescoError."""
     errfile = tempfile.TemporaryFile()
@@ -495,14 +510,20 @@ def _git_stream(repo, cmd, deadline, reader):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+    errfile.seek(0)
+    stderr_text = errfile.read().decode("utf-8",
+                                         "surrogateescape")
     if proc.returncode != 0:
-        errfile.seek(0)
-        raise _classify_log_failure(
-            repo, errfile.read().decode("utf-8",
-                                         "surrogateescape"))
+        raise _classify_log_failure(repo, stderr_text)
+    if warnings is not None:
+        for line in stderr_text.splitlines():
+            if line.startswith("warning:") \
+                    and line not in warnings:
+                warnings.append(line)
 
 
-def _evil_merge_commits(repo, deadline, boundary_shas):
+def _evil_merge_commits(repo, deadline, boundary_shas,
+                        warnings=None):
     """Yield stats-only pseudo-commits for merge resolutions.
 
     A clean merge's combined diff is empty (the branch commits
@@ -514,12 +535,23 @@ def _evil_merge_commits(repo, deadline, boundary_shas):
     cmd = _git_cmd(repo, "log", "--merges", "--cc", "--raw",
                    "-z", "-p", "--no-ext-diff", "--no-textconv",
                    "--pretty=format:%x00%H%x00")
-    segments = _git_stream(repo, cmd, deadline, _segment_reader)
+    segments = _git_stream(repo, cmd, deadline, _segment_reader,
+                           warnings=warnings)
     current = None
 
     def finish(cur):
         if cur is None or cur["sha"] in boundary_shas:
             return None
+        # Combined raw shows a resolution rename as AA new +
+        # DD old; exactly one of each is treated as rename
+        # lineage (documented heuristic).
+        added_files = cur.pop("added_files", [])
+        deleted_files = cur.pop("deleted_files", [])
+        if len(added_files) == 1 and len(deleted_files) == 1:
+            cur["renames"].append(
+                (deleted_files[0], added_files[0]))
+            cur["files"] = [f for f in cur["files"]
+                            if f != deleted_files[0]]
         if not cur["files"] and not cur["added"] \
                 and not any(cur["deleted_cols"]):
             return None
@@ -545,12 +577,14 @@ def _evil_merge_commits(repo, deadline, boundary_shas):
             pending_path -= 1
             if pending_path == 0:
                 paths = current.pop("paths")
-                if len(paths) == 2:
-                    current["renames"].append(
-                        (paths[0], paths[1]))
-                    current["files"].append(paths[1])
-                elif paths:
+                current["paths"] = []
+                if paths:
                     current["files"].append(paths[0])
+                    status = current.get("status", "")
+                    if status and all(ch == "A" for ch in status):
+                        current["added_files"].append(paths[0])
+                    if status and all(ch == "D" for ch in status):
+                        current["deleted_files"].append(paths[0])
             continue
         if delim == "\x00" and re.fullmatch(r"[0-9a-f]{40,64}",
                                              text):
@@ -558,7 +592,8 @@ def _evil_merge_commits(repo, deadline, boundary_shas):
             if done:
                 yield done
             current = {"sha": text, "files": [], "renames": [],
-                       "paths": [], "added": 0,
+                       "paths": [], "added_files": [],
+                       "deleted_files": [], "added": 0,
                        "deleted_cols": [], "binary": 0,
                        "width": 2, "in_hunk": False}
             pending_path = 0
@@ -567,8 +602,10 @@ def _evil_merge_commits(repo, deadline, boundary_shas):
             continue
         if delim == "\x00" and text.startswith(":"):
             status = text.rsplit(" ", 1)[-1]
-            pending_path = 2 if any(ch in status
-                                    for ch in "RC") else 1
+            # Combined raw never emits R/C entries (a rename is
+            # AA + DD); each entry carries exactly one path.
+            pending_path = 1
+            current["status"] = status
             current["paths"] = []
             continue
         if delim == "\n":
@@ -590,9 +627,13 @@ def _evil_merge_commits(repo, deadline, boundary_shas):
                     cols = current["deleted_cols"]
                     while len(cols) < current["width"]:
                         cols.append(0)
-                    for i, ch in enumerate(prefix):
-                        if ch == "-":
-                            cols[i] += 1
+                    if "+" not in prefix:
+                        # '-+'/' +-' lines survive in the
+                        # result; only lines absent from the
+                        # result count as deleted.
+                        for i, ch in enumerate(prefix):
+                            if ch == "-":
+                                cols[i] += 1
     done = finish(current)
     if done:
         yield done
@@ -653,9 +694,12 @@ def read_stats(repo, progress=None):
     boundary = shallow_shas(repo) if is_shallow(repo) \
         else frozenset()
     deadline = time.monotonic() + 120
+    git_warnings = []
     main = _parse_tokens(_git_stream(repo, _log_command(repo),
-                                     deadline, _token_reader))
-    evil = _evil_merge_commits(repo, deadline, boundary)
+                                     deadline, _token_reader,
+                                     warnings=git_warnings))
+    evil = _evil_merge_commits(repo, deadline, boundary,
+                               warnings=git_warnings)
 
     def chained():
         yield from main
@@ -663,6 +707,7 @@ def read_stats(repo, progress=None):
 
     stats = compute_stats(chained(), boundary_shas=boundary,
                           progress=progress)
+    stats["git_warnings"] = git_warnings
     if stats["total"] == 0:
         raise RepoFrescoError(
             f"repository has no commits yet: {repo}")
@@ -794,10 +839,14 @@ def _identity_name(name):
     """Author name for identity/display: NFC, invisible format
     characters removed (ZWJ/ZWNJ kept — real names need them)."""
     name = unicodedata.normalize("NFC", name)
-    return "".join(
+    name = "".join(
         ch for ch in name
-        if ch in "\u200c\u200d"
-        or unicodedata.category(ch) != "Cf")
+        if ch not in "\u034f\ufe0e\ufe0f"
+        and (ch in "\u200c\u200d"
+             or unicodedata.category(ch) != "Cf"))
+    # Whitespace variants (NBSP, tab, double spaces) are the
+    # same author; an invisible-only name is unknown.
+    return " ".join(name.split()) or "(unknown)"
 
 
 def compute_stats(commits, boundary_shas=frozenset(),
@@ -814,14 +863,17 @@ def compute_stats(commits, boundary_shas=frozenset(),
     non_utf8 = False
 
     def canonical(path):
-        seen = set()
-        while path not in seen:
-            seen.add(path)
-            nxt = rename_to.get(path) or rename_to.get(_label_key(path))
-            if nxt is None:
+        seen = {path}
+        while True:
+            nxt = rename_to.get(path) \
+                or rename_to.get(_label_key(path))
+            if nxt is None or nxt in seen:
+                # A rename swap (a->b, b->a) forms a cycle; the
+                # lineage label is the last distinct name, not
+                # back at the start.
                 return path
+            seen.add(nxt)
             path = nxt
-        return path
 
     for c in commits:
         if c.get("stats_only"):
@@ -831,18 +883,16 @@ def compute_stats(commits, boundary_shas=frozenset(),
             deleted += c["deleted"]
             binary_touches += c.get("binary", 0)
             hotspots.update(
-                _label_key(canonical(
-                    unicodedata.normalize("NFC", path)))
+                _label_key(canonical(path))
                 for path in set(c["files"]))
+            non_utf8 = non_utf8 or any(
+                _has_surrogate(path) for path in c["files"])
             for old, new in c.get("renames", []):
-                old_key = _label_key(canonical(
-                    unicodedata.normalize("NFC", old)))
-                new_key = _label_key(canonical(
-                    unicodedata.normalize("NFC", new)))
+                old_key = _label_key(canonical(old))
+                new_key = _label_key(canonical(new))
                 if old_key != new_key and old_key in hotspots:
                     hotspots[new_key] += hotspots.pop(old_key)
-                rename_to[_label_key(
-                    unicodedata.normalize("NFC", old))] = new_key
+                rename_to[_label_key(old)] = new_key
             continue
         total += 1
         if progress and total % 50000 == 0:
@@ -872,7 +922,6 @@ def compute_stats(commits, boundary_shas=frozenset(),
         binary_touches += c.get("binary", 0)
         credited = set()
         for path in c["files"]:
-            path = unicodedata.normalize("NFC", path)
             non_utf8 = non_utf8 or _has_surrogate(path)
             credited.add(_label_key(canonical(path)))
         hotspots.update(credited)
@@ -882,10 +931,12 @@ def compute_stats(commits, boundary_shas=frozenset(),
         # a -> b -> c is one hotspot, not three. A file recreated
         # under the old name after the rename was already seen
         # (newer) and keeps its own count.
-        for old, new in c.get("renames", []):
-            old = unicodedata.normalize("NFC", old)
-            new = unicodedata.normalize("NFC", new)
-            target = canonical(new)
+        # Snapshot targets before registering any of this
+        # commit's renames: a swap (a->b, b->a) must resolve
+        # both against the pre-swap mapping.
+        pending = [(old, canonical(new))
+                   for old, new in c.get("renames", [])]
+        for old, target in pending:
             if old != target:
                 rename_to[_label_key(old)] = _label_key(target)
     if total == 0:
@@ -1012,6 +1063,20 @@ def _char_width(ch):
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
 
 
+def _hangul_join(prev, ch):
+    """Hangul jamo syllable structure: L + V + T, one cluster."""
+    def kind(c):
+        if "\u1100" <= c <= "\u115f" or "\ua960" <= c <= "\ua97c":
+            return "L"
+        if "\u1160" <= c <= "\u11a7" or "\ud7b0" <= c <= "\ud7c6":
+            return "V"
+        if "\u11a8" <= c <= "\u11ff" or "\ud7fb" <= c <= "\ud7ff":
+            return "T"
+        return ""
+    return (kind(prev), kind(ch)) in (("L", "V"), ("L", "T"),
+                                      ("V", "T"))
+
+
 def _clusters(text):
     """Yield grapheme-ish clusters: base + combining marks /
     variation selectors / skin tones, ZWJ sequences kept whole,
@@ -1028,12 +1093,13 @@ def _clusters(text):
             if ch == "\u200d" and j + 1 < n:
                 j += 2
                 continue
-            if unicodedata.combining(ch) == 9 and j + 1 < n:
-                j += 2  # Indic virama joins the next consonant
+            if unicodedata.combining(ch) == 9:
+                j += 1  # Indic virama; next consonant joins below
+                if j < n and text[j] != "\u200d":
+                    j += 1
                 continue
-            if "\u1100" <= text[j - 1] <= "\u11ff" and \
-                    "\u1100" <= ch <= "\u11ff":
-                j += 1  # Hangul jamo sequence
+            if _hangul_join(text[j - 1], ch):
+                j += 1
                 continue
             if unicodedata.combining(ch) or _char_width(ch) == 0:
                 j += 1
@@ -1051,6 +1117,9 @@ def _cluster_width(cluster):
     if len(cluster) == 2 and all(
             "\U0001f1e6" <= ch <= "\U0001f1ff" for ch in cluster):
         return 2
+    if cluster and ("\u1100" <= cluster[0] <= "\u11ff"
+                    or "\ua960" <= cluster[0] <= "\ud7ff"):
+        return 2  # one Hangul syllable
     return sum(_char_width(ch) for ch in cluster)
 
 
@@ -1373,23 +1442,57 @@ class _Parser(argparse.ArgumentParser):
 
 def _check_output(output, repo):
     """Refuse special files (FIFO/device) instead of blocking or
-    silently discarding; warn on symlink-following and on
-    overwriting a tracked file. Returns warning strings."""
+    silently discarding, refuse writing inside the repository's
+    git directory (including bare/separate git dirs and hardlinks
+    to its files), and warn on symlink-following and overwriting
+    a tracked file. Returns warning strings."""
     warnings = []
     if output == "-":
         return warnings
+    if output in ("/dev/stdout", "/dev/stderr") or \
+            output.startswith("/dev/fd/"):
+        raise RepoFrescoError(
+            f"output {output} would mix the poster with the "
+            f"status message — use '-o -' for stdout")
     if os.path.lexists(output) and not os.path.isfile(output):
         raise RepoFrescoError(
             f"output {output} exists and is not a regular file "
             f"(directory, FIFO, or device) — choose a regular "
-            f"file path, or '-' for stdout")
-    for candidate in (os.path.abspath(output),
-                      os.path.realpath(output)):
-        if ".git" in candidate.split(os.sep):
+            f"file path, or '-' for stdout (to discard the "
+            f"poster: -o - >/dev/null)")
+    # Resolve the actual git directory (bare, separate-git-dir,
+    # and linked worktrees included); an ordinary directory that
+    # merely happens to be named .git is fine.
+    git_dirs = []
+    if repo:
+        for query in ("--absolute-git-dir", "--git-common-dir"):
+            path = _git_ok(repo, "rev-parse", query)
+            if path:
+                if not os.path.isabs(path):
+                    path = os.path.normpath(
+                        os.path.join(os.path.abspath(repo), path))
+                git_dirs.append(os.path.realpath(path))
+    out_real = os.path.realpath(output)
+    for git_dir in git_dirs:
+        if out_real == git_dir or out_real.startswith(
+                git_dir + os.sep):
             raise RepoFrescoError(
-                f"output {output} is inside a .git directory; "
-                f"writing there could corrupt the repository — "
-                f"choose a path in the working tree")
+                f"output {output} is inside the git directory "
+                f"{git_dir}; writing there could corrupt the "
+                f"repository — choose a path in the working tree")
+        if os.path.exists(output):
+            for name in ("config", "HEAD", "index",
+                         "packed-refs"):
+                target = os.path.join(git_dir, name)
+                try:
+                    if os.path.exists(target) and \
+                            os.path.samefile(output, target):
+                        raise RepoFrescoError(
+                            f"output {output} is the same file "
+                            f"as {target} (hardlink); writing "
+                            f"there could corrupt the repository")
+                except OSError:
+                    pass
     if os.path.islink(output):
         warnings.append(
             f"output {output} is a symlink; writing through it "
@@ -1397,8 +1500,11 @@ def _check_output(output, repo):
     if repo:
         top = _git_ok(repo, "rev-parse", "--show-toplevel")
         if top:
-            rel = os.path.relpath(os.path.abspath(output),
-                                  os.path.realpath(top))
+            try:
+                rel = os.path.relpath(os.path.abspath(output),
+                                      os.path.realpath(top))
+            except ValueError:
+                rel = ".."  # different Windows drive
             if not rel.startswith("..") and _git_ok(
                     top, "ls-files", "--error-unmatch", "--",
                     rel) is not None:
@@ -1458,15 +1564,26 @@ def _dirty_config_warnings(repo):
     can still influence numbers when HEAD has no committed
     version; say so instead of silently changing the poster."""
     warnings = []
-    status = _git_ok(repo, "status", "--porcelain", "--",
-                     ":(top).mailmap", ":(top).gitattributes")
-    if status:
+    status = _git_ok(repo, "status", "--porcelain", "-uno")
+    if status and any(
+            line[3:].strip().strip('"').endswith(
+                (".mailmap", ".gitattributes"))
+            for line in status.splitlines() if len(line) > 3):
         warnings.append(
             "uncommitted .mailmap/.gitattributes present; "
             "author names and binary/text detection may reflect "
-            "them where HEAD has no committed version")
+            "the uncommitted versions")
     git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
     if git_dir:
+        alternates = os.path.join(git_dir, "objects", "info",
+                                  "alternates")
+        try:
+            if os.path.getsize(alternates) > 0:
+                warnings.append(
+                    "objects/info/alternates borrows another "
+                    "object store; the poster depends on it")
+        except OSError:
+            pass
         info_attr = os.path.join(git_dir, "info", "attributes")
         try:
             if os.path.getsize(info_attr) > 0:
@@ -1511,7 +1628,7 @@ def main(argv=None):
     repo = args.repo or "."
     try:
         for warning in _check_output(
-                args.output, None if args.demo else repo):
+                args.output, "." if args.demo else repo):
             print(f"repofresco: warning: {warning}",
                   file=sys.stderr)
     except RepoFrescoError as exc:
@@ -1560,10 +1677,22 @@ def main(argv=None):
                       "is not on the poster (HEAD history only)",
                       file=sys.stderr)
             for warning in _dirty_config_warnings(repo):
+                notes.append(warning)
                 print(f"repofresco: warning: {warning}",
                       file=sys.stderr)
+            for warning in stats.get("git_warnings", []):
+                notes.append(warning)
+                print(f"repofresco: {warning}", file=sys.stderr)
             today = datetime.datetime.now(
                 datetime.timezone.utc).date()
+            if stats["first"].year < 1970:
+                notes.append("author dates include pre-1970 "
+                             "outliers")
+                print(f"repofresco: warning: earliest author "
+                      f"date {stats['first'].isoformat()} is "
+                      f"before 1970 (imported/crafted history?); "
+                      f"rhythm buckets widen to fit it",
+                      file=sys.stderr)
             if stats["last"] > today + datetime.timedelta(days=1):
                 notes.append("author dates include the future")
                 print(f"repofresco: warning: latest author "
@@ -1572,9 +1701,14 @@ def main(argv=None):
                       f"history?)", file=sys.stderr)
             if stats["binary_touches"] and (stats["added"]
                                             or stats["deleted"]):
+                noun = "touch" if stats["binary_touches"] == 1 \
+                    else "touches"
+                notes.append(
+                    f"{stats['binary_touches']:,} binary file "
+                    f"{noun} count as hotspots with 0 lines")
                 print(f"repofresco: warning: "
                       f"{stats['binary_touches']:,} binary file "
-                      f"touches count as hotspots with 0 lines",
+                      f"{noun} count as hotspots with 0 lines",
                       file=sys.stderr)
             if stats["binary_touches"] and not stats["added"] \
                     and not stats["deleted"]:

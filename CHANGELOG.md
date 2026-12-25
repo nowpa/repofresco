@@ -70,7 +70,7 @@ change below says why.
   macOS + Python 3.13 in the CI matrix with strict demo
   byte-comparison.
 
-51 tests.
+55 tests.
 
 ## 0.1.1 — 2026-12-25
 

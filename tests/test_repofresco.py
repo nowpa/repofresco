@@ -930,3 +930,80 @@ class AuditRound2(unittest.TestCase):
             proc = self.run_cli("--demo", "--title=-foo",
                                 "-o", out)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class AuditRound3(unittest.TestCase):
+    def run_cli(self, *args, cwd=None, env=None):
+        return subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..",
+                          "repofresco.py"), *args],
+            capture_output=True, text=True, cwd=cwd, env=env)
+
+    def test_grafts_do_not_truncate_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                       GIT_AUTHOR_EMAIL="ada@example.com",
+                       GIT_COMMITTER_NAME="Ada",
+                       GIT_COMMITTER_EMAIL="ada@example.com")
+            subprocess.run(["git", "init", "-q", td], check=True,
+                           env=env)
+            for i in range(3):
+                with open(os.path.join(td, "f"), "w") as fh:
+                    fh.write(f"{i}\n")
+                subprocess.run(["git", "-C", td, "add", "."],
+                               check=True, env=env)
+                subprocess.run(["git", "-C", td, "commit", "-qm",
+                                f"c{i}"], check=True, env=env)
+            head = subprocess.run(
+                ["git", "-C", td, "rev-parse", "HEAD"],
+                capture_output=True, text=True,
+                env=env).stdout.strip()
+            info = os.path.join(td, ".git", "info")
+            os.makedirs(info, exist_ok=True)
+            with open(os.path.join(info, "grafts"), "w") as fh:
+                fh.write(head + "\n")
+            proc = self.run_cli(td, "-o",
+                                os.path.join(td, "p.svg"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("(3 commits,", proc.stdout)
+
+    def test_rename_swap_lineage(self):
+        mk = lambda day, files, renames=(): {
+            "sha": "x", "author": "Ada", "email": "",
+            "date": datetime.date.fromisoformat(day),
+            "subject": "", "files": files,
+            "renames": list(renames), "added": 1, "deleted": 0,
+            "binary": 0}
+        # Newest first: post-swap a touched, swap a<->b, then
+        # pre-swap b once and a five times.
+        commits = [mk("2025-01-09", ["a"]),
+                   mk("2025-01-08", ["a", "b"],
+                      [("a", "b"), ("b", "a")]),
+                   mk("2025-01-07", ["b"])]
+        commits += [mk("2025-01-06", ["a"])] * 5
+        stats = rf.compute_stats(commits)
+        self.assertEqual(dict(stats["hotspots"]),
+                         {"b": 6, "a": 3})
+
+    def test_author_whitespace_and_invisible_variants_merge(self):
+        mk = lambda author: {
+            "sha": "x", "author": author,
+            "email": "ada@example.com",
+            "date": datetime.date(2025, 1, 6), "subject": "",
+            "files": [], "renames": [], "added": 1,
+            "deleted": 0, "binary": 0}
+        stats = rf.compute_stats(
+            [mk("Ada Lovelace"), mk("Ada  Lovelace"),
+             mk("Ada\u00a0Lovelace"), mk("Ada\u034f Lovelace"),
+             mk("\u200b")])
+        self.assertEqual(stats["author_count"], 2)
+        names = [label.split("\x00")[0]
+                 for label, _ in stats["authors"]]
+        self.assertIn("(unknown)", names)
+
+    def test_hangul_jamo_cluster_width(self):
+        syllable = "\u1100\u1161\u11a8"  # L + V + T
+        self.assertEqual(rf._display_width(syllable), 2)
+        out = rf._truncate(syllable * 30, 21)
+        self.assertEqual((len(out) - 1) % len(syllable), 0)

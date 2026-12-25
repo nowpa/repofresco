@@ -3,11 +3,13 @@ on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 jobs:
   release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:

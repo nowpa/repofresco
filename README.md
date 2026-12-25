@@ -123,10 +123,12 @@ seconds to read.
 ## How the numbers are counted
 
 - **Scope:** commits reachable from HEAD only. Commits that exist
-  only on other branches, tags, remote-tracking branches, or the
-  stash are not painted; RepoFresco warns and labels the poster
-  when it finds any. Replace refs are ignored — the raw objects
-  are painted, not the replaced view.
+  only on other branches, tags, remote-tracking branches, other
+  worktrees' HEADs, or the stash are not painted; RepoFresco
+  warns and labels the poster when it finds any. Notes, reflog
+  entries, and `refs/pull/*` are not counted. Replace refs and
+  grafts are ignored — the raw objects are painted, not the
+  replaced view.
 - **Dates** are author dates (not committer dates), bucketed by
   UTC calendar day, so earliest/latest/active-days/streak/rhythm
   can differ by a day from the author's local date. Busiest-day
@@ -149,7 +151,11 @@ seconds to read.
 - **Hotspots** count each file at most once per commit. Renames
   are followed to the final name, so a rename chain is one
   hotspot; copies are not followed (the source keeps its own
-  history).
+  history, and the copy's lines count as added). Paths are
+  counted exactly as stored, so NFC and NFD spellings of a path
+  are two files. Top-6/top-3 ties at the cutoff keep the order
+  first seen walking newest-first, so a tied entry just past the
+  cutoff is omitted.
 - **Shallow clones:** the poster is labelled "history truncated",
   and the boundary commit's file/line counts are excluded (git
   would diff it against the empty tree and inflate the numbers);
@@ -227,7 +233,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 51 tests
+python3 -m unittest discover -s tests   # 55 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 
