@@ -59,8 +59,18 @@ jobs:
               encoding="utf-8")
           if f'version: "{version}"' not in citation:
               sys.exit("CITATION.cff version is not " + version)
-          if "date-released:" not in citation:
-              sys.exit("CITATION.cff has no date-released")
+          cit_date = re.search(
+              r'date-released:\s*"(\d{4}-\d{2}-\d{2})"',
+              citation)
+          if not cit_date:
+              sys.exit("CITATION.cff has no valid date-released")
+          head = re.search(
+              rf"^## {re.escape(version)} — (\d{{4}}-\d{{2}}-\d{{2}})",
+              changelog, flags=re.MULTILINE)
+          if not head:
+              sys.exit("CHANGELOG heading has no ISO date")
+          if head.group(1) != cit_date.group(1):
+              sys.exit("CHANGELOG date != CITATION date-released")
           bug = pathlib.Path(
               ".github/ISSUE_TEMPLATE/bug_report.yml").read_text(
               encoding="utf-8")

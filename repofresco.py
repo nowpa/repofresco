@@ -524,8 +524,7 @@ def shallow_shas(repo):
 # about: the stash is reported separately, replace refs are
 # ignored by design, notes point at note trees (not history),
 # (bisect/custom refs do hold history and are counted).
-_NON_HISTORY_REF_PREFIXES = ("refs/stash", "refs/replace/",
-                             "refs/notes/")
+_NON_HISTORY_REF_PREFIXES = ("refs/replace/", "refs/notes/")
 
 
 def other_ref_commits(repo):
@@ -563,8 +562,9 @@ def other_ref_commits(repo):
         if refname.startswith(("refs/heads/", "refs/tags/",
                                "refs/remotes/")):
             continue  # covered by the rev-list flags below
-        if refname == "refs/stash" or refname.startswith(
-                _NON_HISTORY_REF_PREFIXES):
+        if refname == "refs/stash" or \
+                refname.startswith("refs/stash/") or \
+                refname.startswith(_NON_HISTORY_REF_PREFIXES):
             continue
         # Only refs that peel to a commit can hold history; a
         # ref to a blob/tree is data, not unmerged work.
@@ -588,6 +588,9 @@ def other_ref_commits(repo):
         elif git_dir and os.path.exists(
                 os.path.join(git_dir, name)):
             return None
+    tips = list(dict.fromkeys(tips))
+    if len(tips) > 5000:
+        return None  # argv bound: fail closed, not E2BIG
     out = _git_ok(repo, "rev-list", "--count", "--branches",
                   "--tags", "--remotes", *tips, "--not", "HEAD")
     if out is None and tips:
@@ -772,10 +775,16 @@ def _diff_driver_pins(repo):
             key = line.split()[0] if line.split() else ""
             if key.startswith("diff.") and \
                     key.endswith(".binary"):
+                if not re.fullmatch(
+                        r"diff\.[A-Za-z0-9_.-]+\.binary", key):
+                    # A driver name with '=' or other magic
+                    # would misparse as a pin; fail closed.
+                    return None
                 pins.append(f"{key}=false")
-    if len(pins) > 200:
-        # Pinning tens of thousands of drivers would blow the
-        # argv limit and traceback; warn instead (caller).
+    if len(pins) > 200 or \
+            sum(len(pin) for pin in pins) > 32768:
+        # Pinning huge driver lists would blow the argv limit
+        # and traceback; warn instead (caller).
         return None
     return pins
 
@@ -936,7 +945,7 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
 
 
 def _evil_merge_commits(repo, deadline, boundary_shas,
-                        warnings=None):
+                        warnings=None, pins=None):
     """Yield stats-only pseudo-commits for merge resolutions.
 
     A clean merge's combined diff is empty (the branch commits
@@ -949,6 +958,8 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                    "-z", "-p", "--no-color", "--topo-order",
                    "--no-ext-diff", "--no-textconv",
                    "--pretty=format:%x00%H%x00%at%x00")
+    for pin in pins or []:
+        cmd[2:2] = ["-c", pin]
     segments = _git_stream(repo, cmd, deadline, _segment_reader,
                            warnings=warnings)
     current = None
@@ -1136,7 +1147,8 @@ def read_stats(repo, progress=None, year=None):
         repo, _log_command(repo, pins=pins),
         deadline, _token_reader, warnings=git_warnings))
     evil = _evil_merge_commits(repo, deadline, boundary,
-                               warnings=git_warnings)
+                               warnings=git_warnings,
+                               pins=pins)
 
     def chained():
         # Evil-merge extras are yielded at their merge commit's
@@ -1422,7 +1434,10 @@ def compute_stats(commits, boundary_shas=frozenset(),
         if progress and total % 50000 == 0:
             progress(total)
         day = c["date"]
-        per_day[day] += 1
+        if day in per_day or len(per_day) < 400000:
+            per_day[day] += 1
+        else:
+            counts_capped = True
         first = day if first is None or day < first else first
         last = day if last is None or day > last else last
         if c.get("date_clamped"):
@@ -2376,18 +2391,22 @@ def _lfs_configured(repo):
     counts their ~3 pointer lines instead of treating the
     file as binary — the poster must say so."""
     state, listing = _git_query(
-        repo, "ls-tree", "-r", "--name-only", "-z", "HEAD",
-        "--", ".gitattributes", ":(glob)**/.gitattributes")
-    if state != "ok" or not listing:
+        repo, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    if state != "ok":
+        return None  # unknown, not "no LFS"
+    if not listing:
         return False
     attrs = [path for path in listing.split("\x00")
              if os.path.basename(path) == ".gitattributes"]
     for path in attrs[:20]:
         state, content = _git_query(
             repo, "show", f"HEAD:{path}")
-        if state == "ok" and content and \
-                "filter=lfs" in content:
+        if state != "ok":
+            return None
+        if content and "filter=lfs" in content:
             return True
+    if len(attrs) > 20:
+        return None  # unchecked remainder: fail closed
     return False
 
 
@@ -2640,7 +2659,10 @@ def main(argv=None):
                       "set; uncommitted changes to those files "
                       "are hidden from git status and not on "
                       "the poster", file=sys.stderr)
-            if _notes_present(repo):
+            notes_state = _notes_present(repo)
+            if notes_state is None:
+                notes.append("could not verify git notes")
+            if notes_state:
                 notes.append("git notes not included")
                 print("repofresco: warning: git notes exist "
                       "and are not on the poster",
@@ -2658,13 +2680,24 @@ def main(argv=None):
                       "is not on the poster (HEAD history only)",
                       file=sys.stderr)
             roots = root_commit_count(repo)
+            if roots is None:
+                notes.append("could not verify root-commit "
+                             "count")
             if roots is not None and roots > 1:
                 notes.append(f"{roots} root commits "
                              f"(merged orphan histories)")
                 print(f"repofresco: warning: HEAD history has "
                       f"{roots} root commits (merged orphan "
                       f"histories)", file=sys.stderr)
-            if _lfs_configured(repo):
+            lfs = _lfs_configured(repo)
+            if lfs is None:
+                notes.append("could not verify Git LFS "
+                             "configuration")
+                print("repofresco: warning: could not verify "
+                      "Git LFS configuration; LFS pointer "
+                      "lines may be counted as text",
+                      file=sys.stderr)
+            if lfs:
                 notes.append(
                     "Git LFS files count as pointer text "
                     "(~3 lines), not binary")
