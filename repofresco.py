@@ -233,6 +233,7 @@ def _parse_tokens(tokens):
             return
         date = _parse_date(date_s)
         files, renames, added, deleted, binary = [], [], 0, 0, 0
+        gitlinks = set()
         first_entry = True
         while True:
             entry = next_token()
@@ -241,6 +242,19 @@ def _parse_tokens(tokens):
             if first_entry and entry.startswith("\n"):
                 entry = entry[1:]
             first_entry = False
+            if entry.startswith(":"):
+                # --raw entry: modes tell gitlinks (160000) apart
+                # from files; numstat alone counts a submodule
+                # pointer bump as 1 added / 1 deleted line.
+                fields = entry[1:].split()
+                status = fields[-1] if fields else ""
+                modes = fields[:2]
+                raw_path = next_token()
+                if status[:1] in ("R", "C"):
+                    raw_path = next_token()
+                if raw_path and "160000" in modes:
+                    gitlinks.add(raw_path)
+                continue
             parts = entry.split("\t", 2)
             if len(parts) < 3:
                 continue
@@ -255,12 +269,15 @@ def _parse_tokens(tokens):
                     renames.append((old, new))
             # Real git counts fit easily; the length guard keeps a
             # crafted stream from building a giant int.
-            if a == "-" and d == "-":
+            if path in gitlinks:
+                pass  # submodule pointer: hotspot, 0 lines
+            elif a == "-" and d == "-":
                 binary += 1
-            if a.isdigit() and len(a) <= 15:
-                added += int(a)
-            if d.isdigit() and len(d) <= 15:
-                deleted += int(d)
+            else:
+                if a.isdigit() and len(a) <= 15:
+                    added += int(a)
+                if d.isdigit() and len(d) <= 15:
+                    deleted += int(d)
             if path:
                 files.append(path)
         if date is None:
@@ -495,7 +512,8 @@ def _log_command(repo):
     # rename detection on, copy detection off (a copy's source
     # keeps its own hotspot history).
     fmt = "%x00".join(["%H", "%aN", "%aE", "%at"]) + "%x00"
-    cmd = _git_cmd(repo, "log", "--numstat", "-z", "--no-color",
+    cmd = _git_cmd(repo, "log", "--raw", "--numstat", "-z",
+                   "--no-color",
                     "--no-diff-merges", "--topo-order",
                     "--no-ext-diff", "--no-textconv",
                     "--find-renames=50%",
