@@ -45,13 +45,13 @@ not 0.1.2; see docs/release-ledger.md.
   `�` identity, and are warned about.
 - **Rename chains are one hotspot** (a -> b -> c credits c),
   hotspot labels keep their tail and colliding truncations get
-  a ordinal suffix, and panels say "top 6 of N" / "top 3 of N
+  an ordinal suffix, and panels say "top 6 of N" / "top 3 of N
   files" when truncated. Shallow boundary commits no longer
   inflate LINES/hotspots with a whole-tree diff.
 - **Streaming aggregation:** history is parsed and counted as
   it streams; memory grows with distinct authors/files/days,
   not commit count, with a progress counter on a terminal.
-  Oversized labels are bounded with a ordinal suffix.
+  Oversized labels are bounded with an ordinal suffix.
 - **Output safety:** FIFO/device outputs are refused instead of
   blocking or silently discarding, symlink and tracked-file
   overwrites warn first, output is byte-identical on Windows

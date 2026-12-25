@@ -35,6 +35,9 @@ single-file `curl` example and the bug-report form placeholder,
 update `CITATION.cff` version/date-released to match the
 changelog heading date,
 regenerate `examples/demo.svg` if the demo changed,
+update the README Action example pin (sixth sync item)
+to the release commit SHA in a follow-up commit,
+wait for exact-HEAD CI 7/7 and CodeQL before tagging,
 run the full test suite, then push a matching `vX.Y.Z` tag. The release workflow re-runs the
 tests, verifies that the tag, `--version`, and changelog section
 agree, packages the zip and its SHA-256 checksum, attests the zip's

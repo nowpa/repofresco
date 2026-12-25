@@ -269,7 +269,7 @@ Honest list, not fine print:
   grows with distinct authors/files/days, not with commit count;
   the whole run gets 180 seconds before giving up, with a
   progress counter on a terminal. Author/file labels longer than
-  256 characters are stored truncated with a ordinal suffix, and
+  256 characters are stored truncated with an ordinal suffix, and
   distinct author/file counting caps at 200,000 each (totals
   then read as lower bounds, labelled on the poster).
 - Author dates outside the year range 0001–9999 (imported or
