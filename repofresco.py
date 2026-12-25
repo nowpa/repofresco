@@ -300,10 +300,21 @@ def shallow_shas(repo):
     if not os.path.isabs(path):
         path = os.path.join(repo, path)
     try:
-        with open(path, encoding="utf-8",
-                  errors="surrogateescape") as fh:
-            return frozenset(line.strip() for line in fh
-                             if line.strip())
+        fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NONBLOCK", 0))
+        try:
+            import stat as stat_mod
+            info = os.fstat(fd)
+            if not stat_mod.S_ISREG(info.st_mode) or \
+                    info.st_size > 4 * 1024 * 1024:
+                return frozenset()
+            data = os.read(fd, 4 * 1024 * 1024)
+        finally:
+            os.close(fd)
+        text = data.decode("utf-8", "surrogateescape")
+        return frozenset(line.strip()
+                         for line in text.splitlines()
+                         if line.strip())
     except OSError:
         return frozenset()
 
@@ -907,7 +918,12 @@ def compute_stats(commits, boundary_shas=frozenset(),
     first = last = None
     non_utf8 = False
 
+    _canonical_cache = {}
+
     def canonical(path):
+        if path in _canonical_cache:
+            return _canonical_cache[path]
+        start = path
         seen = {path}
         while True:
             nxt = rename_to.get(path) \
@@ -916,6 +932,7 @@ def compute_stats(commits, boundary_shas=frozenset(),
                 # A rename swap (a->b, b->a) forms a cycle; the
                 # lineage label is the last distinct name, not
                 # back at the start.
+                _canonical_cache[start] = path
                 return path
             seen.add(nxt)
             path = nxt
@@ -929,7 +946,7 @@ def compute_stats(commits, boundary_shas=frozenset(),
             binary_touches += c.get("binary", 0)
             hotspots.update(
                 _label_key(canonical(path))
-                for path in set(c["files"]))
+                for path in sorted(set(c["files"])))
             non_utf8 = non_utf8 or any(
                 _has_surrogate(path) for path in c["files"])
             for old, new in c.get("renames", []):
@@ -1254,6 +1271,9 @@ def _est_em(text):
             total += 1.0
         elif ch in "WM@":
             total += 0.98
+        elif ch in "—…★●ŒÆ©™✨" or \
+                ("\u0400" <= ch <= "\u04ff" and ch.isupper()):
+            total += 1.0
         elif ch in "mw%":
             total += 0.88
         elif ch == "&":
