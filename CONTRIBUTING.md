@@ -44,6 +44,13 @@ agree, packages the zip and its SHA-256 checksum, attests the zip's
 build provenance, and creates the GitHub release. Do not create the
 release by hand first.
 
+## Yank / rollback
+
+Releases are immutable: a bad tag is never moved or deleted.
+Ship a patch release with the fix, mark the bad release notes
+as yanked with a link to the patch, and update the README
+Action pin to the patch commit.
+
 ## Bug reports
 
 Open an issue with the smallest repository (or `git log` shape) that

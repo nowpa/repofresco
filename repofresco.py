@@ -763,7 +763,7 @@ def _validate_repo(repo):
                                   os.path.realpath(top))
         except ValueError:
             rel = ".."  # different Windows drive: not inside
-        if rel not in (".", "") and not rel.startswith("..") \
+        if rel not in (".", "") and rel != ".." and not rel.startswith(".." + os.sep) \
                 and not os.path.exists(os.path.join(repo, ".git")):
             stage = _git_ok(top, "ls-files", "-s", "--",
                             f":(literal){rel}")
@@ -2341,7 +2341,7 @@ def _check_output(output, repo):
                                       os.path.realpath(top))
             except ValueError:
                 rel = ".."  # different Windows drive
-            if not rel.startswith("..") and _git_ok(
+            if rel != ".." and not rel.startswith(".." + os.sep) and _git_ok(
                     top, "ls-files", "--error-unmatch", "--",
                     f":(literal){rel}") is not None:
                 warnings.append(
@@ -2540,7 +2540,14 @@ def _submodule_dirty(top, _depth=0):
     for path in gitlinks:
         sub = os.path.join(top, path)
         if not os.path.exists(os.path.join(sub, ".git")):
-            continue  # deinitialized: nothing uncommitted
+            # Deinitialized, but leftover files inside are
+            # uncommitted work git status cannot see.
+            try:
+                if os.path.isdir(sub) and os.listdir(sub):
+                    return True
+            except OSError:
+                unknown = True
+            continue
         state, out = _status_query(sub)
         if state == "huge":
             return True
@@ -2588,8 +2595,15 @@ def _other_worktree_dirty(repo, output=None):
     unknown = False
     for entry in paths:
         path = entry.get("path", "")
-        if entry.get("bare") or entry.get("prunable") \
-                or not path:
+        if entry.get("bare") or not path:
+            continue
+        if entry.get("prunable"):
+            # Files may remain with uncommitted work.
+            try:
+                if os.path.isdir(path) and os.listdir(path):
+                    return True
+            except OSError:
+                return None
             continue
         if top and os.path.realpath(path) == \
                 os.path.realpath(top):
