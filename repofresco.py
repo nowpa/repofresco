@@ -108,6 +108,14 @@ _GIT_CONFIG = [
     "mailmap.blob=HEAD:.mailmap",
     "mailmap.file=/dev/null",
     "core.attributesFile=/dev/null",
+    "status.renames=false",
+    "status.submoduleSummary=false",
+    "status.aheadBehind=false",
+    "status.branch=false",
+    "status.showStash=false",
+    "status.color=never",
+    "diff.mnemonicPrefix=false",
+    "core.untrackedCache=false",
 ]
 
 
@@ -793,6 +801,59 @@ def _diff_driver_pins(repo):
     return pins
 
 
+def _filter_driver_pins(repo):
+    """Pin every configured filter driver's clean/smudge/process
+    commands to `cat`. `git status` may hash a same-size
+    modified file through its clean filter — repo config must
+    never turn a read-only poster run into command execution.
+    None when too many/invalid drivers to pin safely."""
+    state, out, rc = _git_query_rc(
+        repo, "config", "--get-regexp",
+        r"^filter\..*\.(clean|smudge|process)$")
+    if state == "huge":
+        return None
+    if state == "fail" and rc != 1:
+        return None
+    pins = []
+    if state == "ok" and out:
+        for line in out.splitlines():
+            key = line.split()[0] if line.split() else ""
+            if not re.fullmatch(
+                    r"filter\.[A-Za-z0-9_.-]+\."
+                    r"(clean|smudge|process)", key):
+                return None
+            pins.append(f"{key}=cat")
+    if len(pins) > 200 or \
+            sum(len(pin) for pin in pins) > 32768:
+        return None
+    return pins
+
+
+def _status_query(repo):
+    """`git status --porcelain -z --untracked-files=all` with
+    filter drivers pinned off. Returns (state, stdout) like
+    _git_query; state "fail" when drivers cannot be pinned."""
+    pins = _filter_driver_pins(repo)
+    if pins is None:
+        return "fail", None
+    cmd = _git_cmd(repo, "status", "--porcelain", "-z",
+                   "--untracked-files=all",
+                   "--ignore-submodules=dirty")
+    for pin in pins:
+        cmd[2:2] = ["-c", pin]
+    timeout = _query_timeout()
+    if timeout is None:
+        return "fail", None
+    rc, out, huge = _run_capped(cmd, 4 * 1024 * 1024, timeout)
+    if huge:
+        return "huge", None
+    if rc != 0:
+        return "fail", None
+    # No strip(): porcelain entries start with a status column
+    # that may be a space (" M path"); stripping shifts paths.
+    return "ok", out.decode("utf-8", "surrogateescape")
+
+
 def _log_command(repo, pins=None):
     # %aN/%aE (not %an/%ae): respect .mailmap, so a renamed
     # author is not counted as two people on their own poster;
@@ -912,7 +973,9 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
         except (OSError, ValueError):
             pass
 
-    threading.Thread(target=drain_err, daemon=True).start()
+    err_thread = threading.Thread(target=drain_err,
+                                  daemon=True)
+    err_thread.start()
     items = queue.Queue(maxsize=256)
     threading.Thread(target=reader, args=(proc.stdout, items),
                      daemon=True).start()
@@ -937,6 +1000,7 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+    err_thread.join(timeout=2)
     stderr_text = b"".join(err_chunks).decode(
         "utf-8", "surrogateescape")
     if proc.returncode != 0:
@@ -2318,15 +2382,18 @@ def _other_worktree_dirty(repo):
         checked += 1
         if checked > 8:
             return None  # too many to verify: fail-closed
-        state, out = _git_query(
-            path, "status", "--porcelain", "-z",
-            "--untracked-files=normal")
+        state, out = _status_query(path)
         if state == "huge":
             return True
         if state != "ok":
             unknown = True
         elif out:
             return True
+        skip = _skip_worktree_present(path)
+        if skip:
+            return True
+        if skip is None:
+            unknown = True
     return None if unknown else False
 
 
@@ -2579,9 +2646,7 @@ def main(argv=None):
                       file=sys.stderr)
             top = _git_ok(repo, "rev-parse", "--show-toplevel")
             if top:
-                state, dirty_out = _git_query(
-                    top, "status", "--porcelain", "-z",
-                    "--untracked-files=all")
+                state, dirty_out = _status_query(top)
                 if state == "huge":
                     # Over 4 MiB of porcelain output is itself
                     # proof of uncommitted changes; it must

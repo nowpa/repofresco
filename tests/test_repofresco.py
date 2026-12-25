@@ -1422,3 +1422,40 @@ class AuditRound8(unittest.TestCase):
             self.assertIn("Git LFS", proc.stderr)
             self.assertIn("could not verify whether a stash",
                           proc.stderr)
+
+
+class AuditRound9(unittest.TestCase):
+    def test_filter_drivers_pinned_for_status(self):
+        listing = ("filter.evil.clean touch /tmp/pwned; cat\n"
+                   "filter.evil.smudge touch /tmp/pwned; cat\n")
+        with mock.patch.object(
+                rf, "_git_query_rc",
+                return_value=("ok", listing, 0)):
+            pins = rf._filter_driver_pins(".")
+        self.assertEqual(pins, ["filter.evil.clean=cat",
+                                "filter.evil.smudge=cat"])
+        with mock.patch.object(
+                rf, "_git_query_rc",
+                return_value=("ok",
+                              "filter.a=b.clean x\n", 0)):
+            self.assertIsNone(rf._filter_driver_pins("."))
+
+    def test_status_query_keeps_leading_space_column(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                       GIT_AUTHOR_EMAIL="ada@example.com",
+                       GIT_COMMITTER_NAME="Ada",
+                       GIT_COMMITTER_EMAIL="ada@example.com")
+            subprocess.run(["git", "init", "-q", td], check=True,
+                           env=env)
+            with open(os.path.join(td, "f.txt"), "w") as fh:
+                fh.write("a\n")
+            subprocess.run(["git", "-C", td, "add", "-A"],
+                           check=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-qm",
+                            "one"], check=True, env=env)
+            with open(os.path.join(td, "f.txt"), "w") as fh:
+                fh.write("b\n")
+            state, out = rf._status_query(td)
+            self.assertEqual(state, "ok")
+            self.assertTrue(out.startswith(" M f.txt"), out)

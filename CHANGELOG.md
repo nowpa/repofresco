@@ -118,7 +118,7 @@ not 0.1.2; see docs/release-ledger.md.
   allowlist (recorded in the ledger), `security.txt` moved to
   `.well-known/`, CITATION version/date.
 
-74 tests.
+76 tests.
 
 ## 0.1.1 — 2026-12-25
 
