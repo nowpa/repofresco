@@ -9,7 +9,7 @@ Recorded 2026-12-25, before the next release:
 
 | Metric | RepoFresco | Neighbours (stars, same day) |
 |---|---|---|
-| Stars / forks / watchers | 0 / 0 / 0 | github-readme-stats 79,843 · metrics 17,566 · Gource 13,255 · git-stats 6,595 · gitinspector 2,525 · GitHub Stats Extended 1,901 |
+| Stars / forks / watchers | 0 / 0 / 0 | github-readme-stats 79,843 · metrics 17,567 · Gource 13,255 · git-stats 6,595 · gitinspector 2,525 · GitHub Stats Extended 1,901 |
 
 North-star metric: posters embedded in other repositories'
 READMEs. Re-record at each release; do not promote on

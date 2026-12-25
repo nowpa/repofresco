@@ -216,7 +216,7 @@ seconds to read (one budget for the whole run).
 
 Checked 2026-12-25 against the projects people usually reach for
 (GitHub stars that day: github-readme-stats 79,843; metrics
-17,566; Gource 13,255; git-stats 6,595; gitinspector 2,525;
+17,567; Gource 13,255; git-stats 6,595; gitinspector 2,525;
 GitHub Stats Extended 1,901; RepoFresco 0 — see
 [docs/release-ledger.md](docs/release-ledger.md) for the
 promotion baseline). This is a selection, not an exhaustive

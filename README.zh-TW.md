@@ -22,3 +22,5 @@ python3 repofresco.py ~/code/my-project --year 2025 --theme light -o poster.svg
 [README.md](README.md) 為準；本頁為摘要，如有出入以英文版為準。
 GitHub social preview 只接受 PNG/JPG/GIF，SVG 需先轉檔，方式見
 英文版說明。授權：MIT，見 [LICENSE](LICENSE)。
+
+> 隱私警告：海報含作者名、檔案路徑與日期，公開前請確認。

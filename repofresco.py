@@ -2257,7 +2257,7 @@ def _check_output(output, repo):
     warnings = []
     if output == "-":
         return warnings
-    if os.path.basename(os.path.abspath(output)) == ".git":
+    if os.path.basename(os.path.realpath(output)) == ".git" or os.path.basename(os.path.abspath(output)) == ".git":
         raise RepoFrescoError(
             "output would overwrite a .git pointer file and "
             "break the worktree — choose another -o path")
