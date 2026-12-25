@@ -70,3 +70,15 @@ required because this is a single-maintainer repository where
 the maintainer is the only writer — the discipline substitute
 is waiting for exact-HEAD CI green before tagging, recorded
 here so the setting is a decision, not an oversight.
+
+## 24-item queue mapping (RepoFresco share)
+
+Done in tree: CITATION, .well-known/security.txt,
+ACCESSIBILITY, social-preview PNG (upload pending manual
+Settings step), demo GIF (25 frames), zh-TW README, promotion
+baseline above, examples in CI, composite action.yml.
+Deferred with reasons above: PyPI/uvx, Homebrew/Docker, MCP,
+VS Code extension, Discussions, documentation site,
+Sponsor/FUNDING, web scanner/paid/enterprise SLA — account or
+commercial decisions for the maintainer. Other projects'
+queue items (CapOrClean SARIF etc.) live in their ledgers.

@@ -407,7 +407,6 @@ def _parse_tokens(tokens):
         gitlinks = set()
         added_files, deleted_files, copies = [], [], []
         files_truncated = False
-        raw_status = {}  # path -> status letter (A/M/D/T/R/C)
         first_entry = True
         while True:
             entry = next_token()
@@ -432,10 +431,8 @@ def _parse_tokens(tokens):
                     if raw_path and raw_new:
                         if status[:1] == "C":
                             copies.append((raw_path, raw_new))
-                        raw_status[raw_new] = status[:1]
                     raw_path = raw_new
                 elif raw_path and status:
-                    raw_status[raw_path] = status[:1]
                     if status[:1] == "A" and \
                             len(added_files) < 200000:
                         added_files.append(raw_path)
@@ -2419,14 +2416,31 @@ def _dirty_config_warnings(repo):
             try:
                 path = os.path.join(git_dir, rel)
                 if rel.endswith("exclude"):
-                    with open(path, encoding="utf-8",
-                              errors="ignore") as fh:
-                        active = any(
-                            line.strip() and not
-                            line.strip().startswith("#")
-                            for line in fh)
-                    if active and message not in warnings:
-                        warnings.append(message)
+                    # O_NONBLOCK + regular-file + size cap: a
+                    # FIFO or huge info/exclude must not hang
+                    # the run past its deadline.
+                    fd = os.open(path, os.O_RDONLY
+                                 | getattr(os, "O_NONBLOCK", 0))
+                    try:
+                        import stat as stat_mod
+                        info = os.fstat(fd)
+                        if not stat_mod.S_ISREG(info.st_mode) \
+                                or info.st_size > 1048576:
+                            if message not in warnings:
+                                warnings.append(message)
+                        else:
+                            data = os.read(fd, 1048576)
+                            active = any(
+                                line.strip() and not
+                                line.strip().startswith("#")
+                                for line in data.decode(
+                                    "utf-8", "ignore"
+                                ).splitlines())
+                            if active and \
+                                    message not in warnings:
+                                warnings.append(message)
+                    finally:
+                        os.close(fd)
                 elif os.path.getsize(path) > 0 and \
                         message not in warnings:
                     warnings.append(message)
@@ -2435,7 +2449,7 @@ def _dirty_config_warnings(repo):
     return warnings
 
 
-def _submodule_dirty(top):
+def _submodule_dirty(top, _depth=0):
     """True/False/None: uncommitted changes inside initialized
     submodules, checked with each submodule's own filter
     drivers pinned (parent -c pins do not enumerate a
@@ -2462,6 +2476,14 @@ def _submodule_dirty(top):
             unknown = True
         elif out:
             return True
+        if _skip_worktree_present(sub):
+            return True
+        nested = _submodule_dirty(sub, _depth + 1) \
+            if _depth < 5 else None
+        if nested:
+            return True
+        if nested is None:
+            unknown = True
     return None if unknown else False
 
 
@@ -2714,13 +2736,16 @@ def _lfs_configured(repo):
         return False
     attrs = [path for path in listing.split("\x00")
              if os.path.basename(path) == ".gitattributes"]
+    contents = []
     for path in attrs[:20]:
         state, content = _git_query(
             repo, "show", f"HEAD:{path}")
         if state != "ok":
             return None
-        if content and _attrs_use_lfs(content):
-            return True
+        if content:
+            contents.append(content)
+    if contents and _attrs_use_lfs("\n".join(contents)):
+        return True
     if len(attrs) > 20:
         return None  # unchecked remainder: fail closed
     # LFS may have been configured historically and removed at

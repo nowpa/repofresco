@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Trust-boundary and counting-honesty hardening from nine audit
+Trust-boundary and counting-honesty hardening from ten audit
 rounds, plus `--year`/`--theme`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be
 **0.2.0** (features + counting/layout changes, pre-1.0 minor),
@@ -130,6 +130,14 @@ not 0.1.2; see docs/release-ledger.md.
   caveats; custom `core.notesRef` honoured; repo-local
   excludes config warned about; other-worktree skip bits are
   their own caveat; environment passed to git is an allowlist.
+
+- **Round 10:** a clean repository carries zero caveats
+  (value-aware local-config warnings, comment-only
+  info/exclude ignored, platform-default fileMode/ignoreCase
+  not flagged on Windows); notes fail closed on corrupt
+  custom refs; submodule dirt is checked recursively with
+  each submodule's filters pinned; info/exclude cannot hang
+  the run (FIFO/size guards); output is fsynced.
 
 78 tests.
 
