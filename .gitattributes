@@ -6,3 +6,4 @@
 *.svg text eol=lf
 *.png binary
 *.zip binary
+*.gif binary

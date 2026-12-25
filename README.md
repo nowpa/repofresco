@@ -73,10 +73,10 @@ The tree carries a composite `action.yml`, usable by git ref
 until a Marketplace listing is decided:
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0  # full history, or the poster is shallow
-- uses: nowpa/repofresco@main
+- uses: nowpa/repofresco@29b23bddd7d5d821d7b4edc6a9f2b601ec599a5e # pin a full SHA
   with:
     output: poster.svg
     theme: light
@@ -219,13 +219,13 @@ is the other big neighbour — a GitHub Action that renders
 profile/repository metric cards and infographics from the
 GitHub API, where RepoFresco is offline and local-only:
 
-| | RepoFresco | [Gource](https://github.com/acaudwell/Gource) | [gitinspector](https://github.com/ejwa/gitinspector) | [git-stats](https://github.com/IonicaBizau/git-stats) | [github-readme-stats](https://github.com/anuraghazra/github-readme-stats) |
-|---|---|---|---|---|---|
-| Output | one static 1200×630 SVG poster | real-time OpenGL animation of the tree growing (video needs PPM output + ffmpeg) | statistical report (text/HTML/XML/JSON) | terminal contribution calendar and author charts | dynamic SVG stat cards |
-| Input | any local git repo, incl. private/bare (complete history; partial clones must be fetched first) | local repo (git, SVN, Hg, Bzr) or log file | local repo | local repo, tracked via a post-commit hook data store | GitHub account via API |
-| Install | one Python file, zero dependencies | native binary + OpenGL (ffmpeg only to record) | Debian `apt`, npm/`npx`, Docker, or source | npm package + git hook setup | hosted service / self-hosted server / GitHub Action |
-| Network | none, ever | none | none for text/JSON; default HTML loads external jQuery (use `htmlembedded` for offline) | none | required (GitHub API) |
-| Best at | a shareable banner for a README | watching a project grow over time | deep per-author statistics | a local contributions calendar in your terminal | always-fresh profile cards |
+| | RepoFresco | [Gource](https://github.com/acaudwell/Gource) | [gitinspector](https://github.com/ejwa/gitinspector) | [git-stats](https://github.com/IonicaBizau/git-stats) | [github-readme-stats](https://github.com/anuraghazra/github-readme-stats) | [metrics](https://github.com/lowlighter/metrics) |
+|---|---|---|---|---|---|---|
+| Output | one static 1200×630 SVG poster | real-time OpenGL animation of the tree growing (video needs PPM output + ffmpeg) | statistical report (text/HTML/XML/JSON) | terminal contribution calendar and author charts | dynamic SVG stat cards | SVG metric cards/infographics |
+| Input | any local git repo, incl. private/bare (complete history; partial clones must be fetched first) | local repo (git, SVN, Hg, Bzr) or log file | local repo | local repo, tracked via a post-commit hook data store | GitHub account via API | GitHub account/repo via API |
+| Install | one Python file, zero dependencies | native binary + OpenGL (ffmpeg only to record) | Debian `apt`, npm/`npx`, Docker, or source | npm package + git hook setup | hosted service / self-hosted server / GitHub Action | GitHub Action (Docker) |
+| Network | none, ever | none | none for text/JSON; default HTML loads external jQuery (use `htmlembedded` for offline) | none | required (GitHub API) | required (GitHub API) |
+| Best at | a shareable banner for a README | watching a project grow over time | deep per-author statistics | a local contributions calendar in your terminal | always-fresh profile cards | rich profile dashboards |
 
 Honest trade-offs: RepoFresco is a snapshot, not a movie (Gource),
 an audit (gitinspector), a calendar (git-stats), and it never

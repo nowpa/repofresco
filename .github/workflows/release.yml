@@ -53,6 +53,19 @@ jobs:
           count = unittest.TestLoader().discover("tests").countTestCases()
           if f"# {count} tests" not in readme:
               sys.exit(f"README test count does not match {count}")
+          if f"\n{count} tests." not in changelog:
+              sys.exit(f"CHANGELOG test count does not match {count}")
+          citation = pathlib.Path("CITATION.cff").read_text(
+              encoding="utf-8")
+          if f'version: "{version}"' not in citation:
+              sys.exit("CITATION.cff version is not " + version)
+          if "date-released:" not in citation:
+              sys.exit("CITATION.cff has no date-released")
+          bug = pathlib.Path(
+              ".github/ISSUE_TEMPLATE/bug_report.yml").read_text(
+              encoding="utf-8")
+          if f'placeholder: "{version} /' not in bug:
+              sys.exit("bug-report placeholder is not " + version)
           footer = f"""
 
           ## Install

@@ -38,3 +38,9 @@ jobs:
           sys.exit(0 if a==b else 'demo output differs from examples/demo.svg')"
       - name: Poster of this repository itself
         run: python repofresco.py . -o self.svg
+      - name: Composite action renders a poster
+        if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12'
+        uses: ./
+        with:
+          output: action-poster.svg
+          theme: light
