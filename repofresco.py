@@ -553,7 +553,7 @@ def main(argv=None):
             with open(args.output, "w", encoding="utf-8") as fh:
                 fh.write(svg)
         except OSError as exc:
-            if isinstance(exc, IsADirectoryError):
+            if isinstance(exc, IsADirectoryError) or os.path.isdir(args.output):
                 why = ("that is a directory — give a file path, "
                        "e.g. -o poster.svg")
             elif isinstance(exc, FileNotFoundError):
