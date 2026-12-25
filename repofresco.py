@@ -84,6 +84,14 @@ _GIT_CONFIG = [
     "diff.algorithm=myers",
     "diff.indentHeuristic=true",
     "log.showRoot=true",
+    "color.ui=never",
+    "core.commitGraph=false",
+    "core.multiPackIndex=false",
+    "diff.ignoreSubmodules=none",
+    "submodule.recurse=false",
+    "trace2.eventTarget=",
+    "trace2.perfTarget=",
+    "trace2.normalTarget=",
     # HEAD's committed .mailmap wins over a dirty worktree copy;
     # an extra mailmap.file from repo config is disabled.
     "mailmap.blob=HEAD:.mailmap",
@@ -345,7 +353,8 @@ def _validate_repo(repo):
             rel = ".."  # different Windows drive: not inside
         if rel not in (".", "") and not rel.startswith("..") \
                 and not os.path.exists(os.path.join(repo, ".git")):
-            stage = _git_ok(top, "ls-files", "-s", "--", rel)
+            stage = _git_ok(top, "ls-files", "-s", "--",
+                            f":(literal){rel}")
             if stage and stage.startswith("160000"):
                 raise RepoFrescoError(
                     f"{repo} is a submodule that is not "
@@ -427,7 +436,8 @@ def _log_command(repo):
     # rename detection on, copy detection off (a copy's source
     # keeps its own hotspot history).
     fmt = "%x00".join(["%H", "%aN", "%aE", "%at"]) + "%x00"
-    return _git_cmd(repo, "log", "--numstat", "-z",
+    return _git_cmd(repo, "log", "--numstat", "-z", "--no-color",
+                    "--no-diff-merges", "--topo-order",
                     "--no-ext-diff", "--no-textconv",
                     "--find-renames",
                     f"--pretty=format:{fmt}")
@@ -533,7 +543,8 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
     ('++...' = added vs every parent), deleted lines (the most
     any single parent lost), and touched files."""
     cmd = _git_cmd(repo, "log", "--merges", "--cc", "--raw",
-                   "-z", "-p", "--no-ext-diff", "--no-textconv",
+                   "-z", "-p", "--no-color", "--topo-order",
+                   "--no-ext-diff", "--no-textconv",
                    "--pretty=format:%x00%H%x00")
     segments = _git_stream(repo, cmd, deadline, _segment_reader,
                            warnings=warnings)
@@ -641,7 +652,8 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
 
 def _classify_log_failure(repo, stderr_text):
     err_lines = stderr_text.strip().splitlines()
-    detail = err_lines[0] if err_lines else "git log failed"
+    detail = _sanitize_terminal(err_lines[0]) if err_lines \
+        else "git log failed"
     if "dubious ownership" in stderr_text:
         # git refuses repos owned by another user (shared drive,
         # extracted archive); "not a git repository" would send
@@ -702,8 +714,20 @@ def read_stats(repo, progress=None):
                                warnings=git_warnings)
 
     def chained():
-        yield from main
-        yield from evil
+        # Evil-merge extras are yielded at their merge commit's
+        # position in history, so rename lineage registration
+        # applies to older commits only.
+        evil_iter = iter(evil)
+        pending = next(evil_iter, None)
+        for commit in main:
+            yield commit
+            while pending is not None and \
+                    pending["sha"] == commit["sha"]:
+                yield pending
+                pending = next(evil_iter, None)
+        while pending is not None:
+            yield pending
+            pending = next(evil_iter, None)
 
     stats = compute_stats(chained(), boundary_shas=boundary,
                           progress=progress)
@@ -888,11 +912,11 @@ def compute_stats(commits, boundary_shas=frozenset(),
             non_utf8 = non_utf8 or any(
                 _has_surrogate(path) for path in c["files"])
             for old, new in c.get("renames", []):
-                old_key = _label_key(canonical(old))
-                new_key = _label_key(canonical(new))
-                if old_key != new_key and old_key in hotspots:
-                    hotspots[new_key] += hotspots.pop(old_key)
-                rename_to[_label_key(old)] = new_key
+                # Register only: older touches of `old` resolve
+                # to `new`; a file recreated under `old` after
+                # the merge was already credited and stays put.
+                rename_to[_label_key(old)] = _label_key(
+                    canonical(new))
             continue
         total += 1
         if progress and total % 50000 == 0:
@@ -1473,9 +1497,21 @@ def _check_output(output, repo):
                         os.path.join(os.path.abspath(repo), path))
                 git_dirs.append(os.path.realpath(path))
     out_real = os.path.realpath(output)
+    parts = out_real.split(os.sep)
+    for i, part in enumerate(parts):
+        if part.casefold() == ".git":
+            candidate = os.sep.join(parts[:i + 1])
+            if os.path.isfile(os.path.join(candidate, "HEAD")) \
+                    and os.path.isfile(os.path.join(
+                        candidate, "config")):
+                raise RepoFrescoError(
+                    f"output {output} is inside a .git "
+                    f"directory; writing there could corrupt "
+                    f"that repository")
     for git_dir in git_dirs:
-        if out_real == git_dir or out_real.startswith(
-                git_dir + os.sep):
+        if out_real.casefold() == git_dir.casefold() or \
+                out_real.casefold().startswith(
+                    git_dir.casefold() + os.sep):
             raise RepoFrescoError(
                 f"output {output} is inside the git directory "
                 f"{git_dir}; writing there could corrupt the "
@@ -1507,7 +1543,7 @@ def _check_output(output, repo):
                 rel = ".."  # different Windows drive
             if not rel.startswith("..") and _git_ok(
                     top, "ls-files", "--error-unmatch", "--",
-                    rel) is not None:
+                    f":(literal){rel}") is not None:
                 warnings.append(
                     f"output {output} is tracked by git; it "
                     f"will be overwritten")
@@ -1561,38 +1597,70 @@ def _output_error(output, exc):
 
 def _dirty_config_warnings(repo):
     """Uncommitted .mailmap/.gitattributes (or info/attributes)
-    can still influence numbers when HEAD has no committed
-    version; say so instead of silently changing the poster."""
+    can still influence numbers; say so instead of silently
+    changing the poster. Checked by comparing blob hashes with
+    --no-filters, never `git status` (which can run clean
+    filters configured by the repository)."""
     warnings = []
-    status = _git_ok(repo, "status", "--porcelain", "-uno")
-    if status and any(
-            line[3:].strip().strip('"').endswith(
-                (".mailmap", ".gitattributes"))
-            for line in status.splitlines() if len(line) > 3):
-        warnings.append(
-            "uncommitted .mailmap/.gitattributes present; "
-            "author names and binary/text detection may reflect "
-            "the uncommitted versions")
-    git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
-    if git_dir:
-        alternates = os.path.join(git_dir, "objects", "info",
-                                  "alternates")
-        try:
-            if os.path.getsize(alternates) > 0:
-                warnings.append(
-                    "objects/info/alternates borrows another "
-                    "object store; the poster depends on it")
-        except OSError:
-            pass
-        info_attr = os.path.join(git_dir, "info", "attributes")
-        try:
-            if os.path.getsize(info_attr) > 0:
-                warnings.append(
-                    ".git/info/attributes is non-empty and may "
-                    "affect binary/text detection")
-        except OSError:
-            pass
+    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    if top:
+        dirty = False
+        tracked = _git_ok(top, "ls-files", "-s", "-z")
+        if tracked:
+            for entry in tracked.split("\x00"):
+                if "\t" not in entry:
+                    continue
+                meta, path = entry.split("\t", 1)
+                if not path.endswith((".mailmap",
+                                       ".gitattributes")):
+                    continue
+                blob = meta.split()[1] if len(
+                    meta.split()) > 1 else ""
+                current = _git_ok(
+                    top, "hash-object", "--no-filters", "--",
+                    path)
+                if current is None or current != blob:
+                    dirty = True
+        untracked = _git_ok(top, "ls-files", "--others",
+                            "--exclude-standard", "-z")
+        if untracked and any(
+                path.endswith((".mailmap", ".gitattributes"))
+                for path in untracked.split("\x00")):
+            dirty = True
+        if dirty:
+            warnings.append(
+                "uncommitted .mailmap/.gitattributes present; "
+                "author names and binary/text detection may "
+                "reflect the uncommitted versions")
+    for query in ("--absolute-git-dir", "--git-common-dir"):
+        git_dir = _git_ok(repo, "rev-parse", query)
+        if not git_dir:
+            continue
+        if not os.path.isabs(git_dir):
+            git_dir = os.path.normpath(os.path.join(
+                os.path.abspath(repo), git_dir))
+        for rel, message in (
+                (os.path.join("objects", "info", "alternates"),
+                 "objects/info/alternates borrows another "
+                 "object store; the poster depends on it"),
+                (os.path.join("info", "attributes"),
+                 ".git/info/attributes is non-empty and may "
+                 "affect binary/text detection")):
+            try:
+                if os.path.getsize(os.path.join(
+                        git_dir, rel)) > 0 and \
+                        message not in warnings:
+                    warnings.append(message)
+            except OSError:
+                pass
     return warnings
+
+
+def _sanitize_terminal(text):
+    """Git stderr is untrusted text; strip ANSI escapes and
+    control characters before printing it to the terminal."""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", text)
 
 
 def main(argv=None):
@@ -1680,9 +1748,11 @@ def main(argv=None):
                 notes.append(warning)
                 print(f"repofresco: warning: {warning}",
                       file=sys.stderr)
-            for warning in stats.get("git_warnings", []):
-                notes.append(warning)
-                print(f"repofresco: {warning}", file=sys.stderr)
+            for warning in stats.get("git_warnings", [])[:3]:
+                notes.append(_sanitize_terminal(warning)[:200])
+                print("repofresco: "
+                      + _sanitize_terminal(warning),
+                      file=sys.stderr)
             today = datetime.datetime.now(
                 datetime.timezone.utc).date()
             if stats["first"].year < 1970:
@@ -1746,11 +1816,28 @@ def main(argv=None):
             return 2
     else:
         try:
-            # newline="\n": byte-identical output on Windows too,
-            # not CRLF-translated.
-            with open(args.output, "w", encoding="utf-8",
-                      newline="\n") as fh:
-                fh.write(svg)
+            # Atomic replace via a temp file in the target
+            # directory (following a symlink to its target), so
+            # a crash never leaves a half-written poster.
+            # newline="\n": byte-identical on Windows too.
+            target = os.path.realpath(args.output)
+            parent = os.path.dirname(target) or "."
+            fd, tmp_path = tempfile.mkstemp(
+                dir=parent, prefix=".repofresco-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8",
+                               newline="\n") as fh:
+                    fh.write(svg)
+                if os.path.exists(target):
+                    os.chmod(tmp_path,
+                             os.stat(target).st_mode & 0o777)
+                os.replace(tmp_path, target)
+            except BaseException:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
         except OSError as exc:
             why = _output_error(args.output, exc)
             print(f"repofresco: error: cannot write "
