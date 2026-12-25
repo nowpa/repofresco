@@ -1827,6 +1827,36 @@ def main(argv=None):
                       f"{noun} on other branches/tags/remotes "
                       f"are not reachable from HEAD and are not "
                       f"on the poster", file=sys.stderr)
+            if _git_ok(repo, "rev-parse", "--abbrev-ref",
+                       "HEAD") == "HEAD":
+                notes.append("detached HEAD")
+                print("repofresco: warning: detached HEAD; "
+                      "the poster covers this commit's history",
+                      file=sys.stderr)
+            top = _git_ok(repo, "rev-parse", "--show-toplevel")
+            if top:
+                dirty_out = _git_ok(
+                    top, "status", "--porcelain", "-z",
+                    "--untracked-files=normal")
+                if dirty_out:
+                    entries = [e for e in
+                               dirty_out.split("\x00") if e]
+                    out_rel = None
+                    try:
+                        out_rel = os.path.relpath(
+                            os.path.realpath(args.output),
+                            os.path.realpath(top))
+                    except ValueError:
+                        pass
+                    entries = [e for e in entries
+                               if e[3:] != out_rel]
+                    if entries:
+                        notes.append(
+                            "uncommitted changes not included")
+                        print("repofresco: warning: "
+                              "uncommitted changes are not "
+                              "on the poster (HEAD history "
+                              "only)", file=sys.stderr)
             if stash_present(repo):
                 notes.append("stash not included")
                 print("repofresco: warning: a stash exists and "
