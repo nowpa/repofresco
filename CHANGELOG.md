@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Trust-boundary and counting-honesty hardening from six audit
+Trust-boundary and counting-honesty hardening from nine audit
 rounds, plus `--year`/`--theme`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be
 **0.2.0** (features + counting/layout changes, pre-1.0 minor),

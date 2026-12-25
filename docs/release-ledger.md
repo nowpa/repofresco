@@ -62,3 +62,11 @@ published GitHub Action (account/commercial decisions for the
 maintainer; `action.yml` in the tree is usable via a git ref
 in the meantime), Discussions/Sponsor (enable when there are
 users), fuzz/mutation/coverage gates (post-release hardening).
+
+Branch protection note: 7 required checks, strict, linear
+history, force-push/deletion blocked, conversation resolution
+required; `enforce_admins` is off and PR review is not
+required because this is a single-maintainer repository where
+the maintainer is the only writer — the discipline substitute
+is waiting for exact-HEAD CI green before tagging, recorded
+here so the setting is a decision, not an oversight.

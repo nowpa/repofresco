@@ -323,7 +323,11 @@ def _parse_date(text):
     dropping the commit — a year-10000-only repository must not
     claim to have no commits."""
     text = text.strip()
-    if re.fullmatch(r"-?\d+", text) and len(text) <= 18:
+    if re.fullmatch(r"-?\d+", text):
+        if len(text.lstrip("-")) > 18:
+            # 19+ digit timestamps: clamp, never drop.
+            return datetime.date(
+                1 if text.startswith("-") else 9999, 1, 1)
         return _date_from_timestamp(int(text))
     m = re.match(r"(-?\d+)-(\d{1,2})-(\d{1,2})", text)
     if not m:
@@ -348,7 +352,9 @@ def _date_was_clamped(text):
     into 0001..9999, so the poster can label it instead of
     presenting 9999-12-31 as a real author date."""
     text = text.strip()
-    if re.fullmatch(r"-?\d+", text) and len(text) <= 18:
+    if re.fullmatch(r"-?\d+", text):
+        if len(text.lstrip("-")) > 18:
+            return True
         days = int(text) // 86400
         ordinal = _EPOCH.toordinal() + days
         return not (datetime.date.min.toordinal() <= ordinal
@@ -429,9 +435,11 @@ def _parse_tokens(tokens):
                     raw_path = raw_new
                 elif raw_path and status:
                     raw_status[raw_path] = status[:1]
-                    if status[:1] == "A":
+                    if status[:1] == "A" and \
+                            len(added_files) < 200000:
                         added_files.append(raw_path)
-                    elif status[:1] == "D":
+                    elif status[:1] == "D" and \
+                            len(deleted_files) < 200000:
                         deleted_files.append(raw_path)
                 if raw_path and "160000" in modes and \
                         not (len(modes) == 2
@@ -453,7 +461,8 @@ def _parse_tokens(tokens):
                 if old is None or new is None:
                     break
                 path = new
-                if old and new and (old, new) not in copies:
+                if old and new and (old, new) not in copies \
+                        and len(renames) < 200000:
                     renames.append((old, new))
             # Real git counts fit easily; the length guard keeps a
             # crafted stream from building a giant int.
@@ -576,7 +585,8 @@ def other_ref_commits(repo):
     for field in listing.split("\x00"):
         if field.startswith("HEAD "):
             sha = field[5:].strip()
-            if sha and set(sha) != {"0"}:
+            if sha and set(sha) != {"0"} and \
+                    re.fullmatch(r"[0-9a-f]{40,64}", sha):
                 heads.append(sha)
     # Enumerate custom refs explicitly: --branches/--tags/
     # --remotes silently skip refs/pull/* and any other
@@ -866,7 +876,7 @@ def _status_query(repo):
         return "fail", None
     cmd = _git_cmd(repo, "status", "--porcelain", "-z",
                    "--untracked-files=all",
-                   "--ignore-submodules=none")
+                   "--ignore-submodules=dirty")
     for pin in pins:
         cmd[2:2] = ["-c", pin]
     timeout = _query_timeout()
@@ -1489,6 +1499,9 @@ def compute_stats(commits, boundary_shas=frozenset(),
         added_files = list(c.get("added_files", []))
         deleted_files = list(c.get("deleted_files", []))
         # Snapshot: resolve every touched path before mutating.
+        if len(c["files"]) > 200000:
+            counts_capped = True
+            c = dict(c, files=c["files"][:200000])
         resolved = {}
         for path in c["files"]:
             if path not in resolved:
@@ -1519,7 +1532,11 @@ def compute_stats(commits, boundary_shas=frozenset(),
             else:
                 counts_capped = True
         for path in deleted_files:
-            active[_label_key(path)] = resolved[path]
+            if _label_key(path) in active or \
+                    len(active) < 200000:
+                active[_label_key(path)] = resolved[path]
+            else:
+                counts_capped = True
         return resolved
 
     for c in commits:
@@ -1975,7 +1992,7 @@ def _wrap_note(note, max_width, size):
         extra = len(lines) - 3
         lines = lines[:3]
         lines[2] = (_truncate(lines[2], 120).rstrip("…")
-                    + f"… (+{extra} more caveat lines in "
+                    + f"… (+{extra} more lines in "
                       f"<desc>/stderr)")
     return lines
 
@@ -2394,7 +2411,10 @@ def _dirty_config_warnings(repo):
                  "object store; the poster depends on it"),
                 (os.path.join("info", "attributes"),
                  ".git/info/attributes is non-empty and may "
-                 "affect binary/text detection")):
+                 "affect binary/text detection"),
+                (os.path.join("info", "exclude"),
+                 ".git/info/exclude is non-empty and may "
+                 "hide untracked files")):
             try:
                 if os.path.getsize(os.path.join(
                         git_dir, rel)) > 0 and \
@@ -2403,6 +2423,36 @@ def _dirty_config_warnings(repo):
             except OSError:
                 pass
     return warnings
+
+
+def _submodule_dirty(top):
+    """True/False/None: uncommitted changes inside initialized
+    submodules, checked with each submodule's own filter
+    drivers pinned (parent -c pins do not enumerate a
+    submodule's config, so recursing status could execute a
+    submodule clean filter)."""
+    state, stage_out = _git_query(top, "ls-files", "-s", "-z")
+    if state != "ok":
+        return None
+    gitlinks = []
+    for rec in (stage_out or "").split("\x00"):
+        if rec.startswith("160000 ") and "\t" in rec:
+            gitlinks.append(rec.split("\t", 1)[1])
+    if len(gitlinks) > 20:
+        return None
+    unknown = False
+    for path in gitlinks:
+        sub = os.path.join(top, path)
+        if not os.path.exists(os.path.join(sub, ".git")):
+            continue  # deinitialized: nothing uncommitted
+        state, out = _status_query(sub)
+        if state == "huge":
+            return True
+        if state != "ok":
+            unknown = True
+        elif out:
+            return True
+    return None if unknown else False
 
 
 def _other_worktree_dirty(repo):
@@ -2462,7 +2512,9 @@ def _other_worktree_dirty(repo):
 def _skip_worktree_present(repo):
     """True/False/None: assume-unchanged / skip-worktree bits
     hide uncommitted changes from `git status`. Scanned as a
-    stream with early exit so a huge index is never buffered."""
+    stream with early exit so a huge index is never buffered;
+    chunks arrive via a queue so a hung git (FIFO, stuck FS)
+    cannot block past the deadline in read1."""
     if _git_ok(repo, "rev-parse",
                "--is-bare-repository") == "true":
         return False  # no worktree, no hidden changes
@@ -2479,35 +2531,53 @@ def _skip_worktree_present(repo):
             stdin=subprocess.DEVNULL, env=_git_env())
     except OSError:
         return None
+    chunks = queue.Queue(maxsize=64)
+
+    def drain():
+        try:
+            while True:
+                chunk = proc.stdout.read1(65536) \
+                    if hasattr(proc.stdout, "read1") \
+                    else proc.stdout.read(65536)
+                if not chunk:
+                    break
+                chunks.put(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            chunks.put(None)
+
+    threading.Thread(target=drain, daemon=True).start()
     deadline = time.monotonic() + timeout
     scanned = 0
     carry = b""
-    try:
-        while True:
-            if time.monotonic() > deadline or \
-                    scanned > 64 * 1024 * 1024:
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or scanned > 64 * 1024 * 1024:
+            proc.kill()
+            proc.wait()
+            return None
+        try:
+            chunk = chunks.get(timeout=remaining)
+        except queue.Empty:
+            proc.kill()
+            proc.wait()
+            return None
+        if chunk is None:
+            break
+        scanned += len(chunk)
+        parts = (carry + chunk).split(b"\x00")
+        carry = parts.pop()
+        for token in parts:
+            if len(token) > 2 and token[1:2] == b" " and \
+                    (97 <= token[0] <= 122
+                     or token[0:1] == b"S"):
                 proc.kill()
                 proc.wait()
-                return None
-            chunk = proc.stdout.read1(65536) \
-                if hasattr(proc.stdout, "read1") \
-                else proc.stdout.read(65536)
-            if not chunk:
-                break
-            scanned += len(chunk)
-            parts = (carry + chunk).split(b"\x00")
-            carry = parts.pop()  # partial token: next chunk
-            for token in parts:
-                # "<tag> <path>": lowercase = assume-unchanged,
-                # S = skip-worktree (ls-files -v convention).
-                if len(token) > 2 and token[1:2] == b" " and \
-                        (97 <= token[0] <= 122
-                         or token[0:1] == b"S"):
-                    proc.kill()
-                    proc.wait()
-                    return True
+                return True
+    try:
         proc.wait(timeout=max(0.1, deadline - time.monotonic()))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
         return None
@@ -2536,9 +2606,18 @@ def _notes_present(repo):
     custom = _notes_ref(repo)
     if custom.startswith("refs/notes/"):
         return False
+    if not custom.startswith("refs/") or ".." in custom:
+        return None
     state, _sha = _git_query(repo, "rev-parse", "--verify",
-                             "-q", custom)
-    return state == "ok"
+                             "-q", custom + "^{commit}")
+    if state == "ok":
+        return True
+    # Absent vs corrupt: ref listed but unverifiable = unknown.
+    state2, out2 = _git_query(repo, "for-each-ref",
+                              "--format=%(refname)", custom)
+    if state2 != "ok" or (out2 and custom in out2.splitlines()):
+        return None
+    return False
 
 
 def _local_config_warnings(repo):
@@ -2548,7 +2627,7 @@ def _local_config_warnings(repo):
     user's trusted config, like any git command."""
     state, out, rc = _git_query_rc(
         repo, "config", "--local", "--get-regexp",
-        r"^(core\.excludesfile|status\.ignoresubmodules)$")
+        r"^(core\.excludesfile|status\.ignoresubmodules|core\.filemode|core\.ignorecase)$")
     if state == "fail" and rc == 1:
         return []
     if state != "ok":
@@ -2556,20 +2635,31 @@ def _local_config_warnings(repo):
                 "hide untracked files"]
     if out:
         return ["repo-local core.excludesFile/"
-                "status.ignoreSubmodules may hide "
-                "uncommitted work"]
+                "status.ignoreSubmodules/core.fileMode/"
+                "core.ignoreCase may hide uncommitted work"]
     return []
 
 
 def _attrs_use_lfs(content):
     """True when a .gitattributes body really assigns
     filter=lfs (not a comment, not -filter=lfs unset)."""
+    macros = set()
+    lines = []
     for line in content.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         tokens = line.split()
+        lines.append(tokens)
+        if tokens[0].startswith("[attr]") and \
+                "filter=lfs" in tokens[1:]:
+            macros.add(tokens[0][6:])
+    for tokens in lines:
+        if tokens[0].startswith("[attr]"):
+            continue
         if "filter=lfs" in tokens[1:]:
+            return True
+        if macros.intersection(tokens[1:]):
             return True
     return False
 
@@ -2606,7 +2696,12 @@ def _lfs_configured(repo):
         ":(top,glob)**/.gitattributes")
     if state != "ok":
         return None
-    for sha in (hits or "").splitlines()[:20]:
+    hit_list = (hits or "").splitlines()
+    if len(hit_list) > 20:
+        # Verify the newest 20; older unchecked versions make
+        # a negative answer untrustworthy (handled below).
+        pass
+    for sha in hit_list[:20]:
         state, listing = _git_query(
             repo, "ls-tree", "-r", "--name-only", "-z", sha)
         if state != "ok":
@@ -2619,7 +2714,7 @@ def _lfs_configured(repo):
             if state == "ok" and content and \
                     _attrs_use_lfs(content):
                 return True
-    return False
+    return None if len(hit_list) > 20 else False
 
 
 def _sanitize_terminal(text):
@@ -2863,9 +2958,20 @@ def main(argv=None):
                                     rec.split("\t", 1)[1])
                     entries = [
                         e for e in entries
-                        if not (e[3:] in gitlinks and not
+                        if not (e[:2] == " M"
+                                and e[3:] in gitlinks and not
                                 os.path.exists(os.path.join(
                                     top, e[3:], ".git")))]
+                    sub_dirty = _submodule_dirty(top)
+                    if sub_dirty:
+                        entries = entries or ["submodule"]
+                    elif sub_dirty is None and not entries:
+                        notes.append(
+                            "could not verify submodule "
+                            "uncommitted changes")
+                        print("repofresco: warning: could not "
+                              "verify submodule uncommitted "
+                              "changes", file=sys.stderr)
                     if entries:
                         notes.append(
                             "uncommitted changes not included")
