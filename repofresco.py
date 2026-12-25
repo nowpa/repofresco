@@ -2341,7 +2341,7 @@ def _check_output(output, repo):
         top = _git_ok(repo, "rev-parse", "--show-toplevel")
         if top:
             try:
-                rel = os.path.relpath(os.path.abspath(output),
+                rel = os.path.relpath(os.path.realpath(output),
                                       os.path.realpath(top))
             except ValueError:
                 rel = ".."  # different Windows drive
@@ -2641,8 +2641,11 @@ def _other_worktree_dirty(repo, output=None):
                                for rel in out_rels)]
             if entries:
                 return True
-        if _submodule_dirty(path):
+        sub_state = _submodule_dirty(path)
+        if sub_state:
             return True
+        if sub_state is None:
+            unknown = True
         skip = _skip_worktree_present(path)
         if skip:
             # Skip bits alone are not dirt (sparse checkout);
