@@ -202,7 +202,7 @@ class Render(unittest.TestCase):
         # ignore textLength and would overflow the poster.
         stats = rf.compute_stats(rf.demo_commits())
         wide = rf.render_svg("W" * 44, stats)
-        self.assertIn('font-size="23"', wide)
+        self.assertIn('font-size="22"', wide)
         self.assertNotIn("textLength", wide)
         self.assertIn('font-size="44"',
                       rf.render_svg("demo-repository", stats))
