@@ -114,7 +114,8 @@ not 0.1.2; see docs/release-ledger.md.
   crafted paths, and the whole run shares one 180-second
   budget (docs previously said 120). Docs/CI: competitor star
   counts and promotion baseline recorded, demo GIF,
-  `action.yml`, Scorecard workflow, `security.txt` moved to
+  `action.yml`, Scorecard blocked by the Actions
+  allowlist (recorded in the ledger), `security.txt` moved to
   `.well-known/`, CITATION version/date.
 
 72 tests.

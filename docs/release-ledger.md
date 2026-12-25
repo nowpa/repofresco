@@ -50,7 +50,14 @@ contract (0/2), deterministic output, atomic writes, path
 safety, accessibility statement, `security.txt`, CITATION,
 social preview, zh-TW summary, examples in CI — is either in
 the tree or recorded as a dated queue item in the changelog.
-Deferred with reasons: PyPI/Homebrew/Docker packaging and a
+OpenSSF Scorecard: the workflow was tried and removed — this
+repository's Actions policy allows only GitHub-owned actions
+(`allowed_actions: selected`, `github_owned_allowed: true`),
+so `ossf/scorecard-action` fails at startup. Enabling it is a
+maintainer decision to allowlist `ossf/scorecard-action@*` in
+Settings → Actions; until then CodeQL + dependency review are
+the automated supply-chain checks. Deferred with reasons:
+PyPI/Homebrew/Docker packaging and a
 published GitHub Action (account/commercial decisions for the
 maintainer; `action.yml` in the tree is usable via a git ref
 in the meantime), Discussions/Sponsor (enable when there are
