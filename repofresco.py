@@ -623,16 +623,21 @@ def stash_present(repo):
     state, _ = _git_query(repo, "rev-parse", "--verify", "-q",
                           "refs/stash^{commit}")
     if state != "ok":
-        # rev-parse -q exits non-zero for "no such ref" and
-        # for real failures alike; distinguish via show-ref.
-        state2, out2 = _git_query(repo, "show-ref", "--verify",
-                                  "-q", "refs/stash")
-        if state2 == "ok":
-            return None  # ref exists but does not verify: odd
-        # show-ref -q also exits 1 when absent. A repository
-        # that cannot answer at all was already rejected by
-        # the log pass, so absence is the honest reading here
-        # only if a trivial query still works.
+        # Distinguish "no stash" from a corrupt stash ref
+        # (garbage oid, non-commit): the latter is unknown,
+        # never a clean "no stash".
+        state2, out2 = _git_query(
+            repo, "for-each-ref", "--format=%(refname)",
+            "refs/stash")
+        if state2 != "ok":
+            return None
+        if out2 and "refs/stash" in out2.splitlines():
+            return None
+        git_dir = _git_ok(repo, "rev-parse",
+                          "--absolute-git-dir")
+        if git_dir and os.path.exists(
+                os.path.join(git_dir, "refs", "stash")):
+            return None
         state3, _ = _git_query(repo, "rev-parse", "--git-dir")
         return False if state3 == "ok" else None
     state, out = _git_query(repo, "rev-list", "--count",
@@ -1888,7 +1893,7 @@ def render_svg(title, stats, note=None, theme="dark"):
     bg, panel = pal["bg"], pal["panel"]
     ink, muted = pal["ink"], pal["muted"]
     label, buckets = stats["rhythm"]
-    caveat = (f" Caveats: {_esc(note, 2000)}." if note else "")
+    caveat = (f" Caveats: {_esc(note, 8000)}." if note else "")
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" '
         f'height="{H}" viewBox="0 0 {W} {H}" role="img" '
@@ -2571,7 +2576,7 @@ def main(argv=None):
             if top:
                 state, dirty_out = _git_query(
                     top, "status", "--porcelain", "-z",
-                    "--untracked-files=normal")
+                    "--untracked-files=all")
                 if state == "huge":
                     # Over 4 MiB of porcelain output is itself
                     # proof of uncommitted changes; it must
@@ -2744,8 +2749,12 @@ def main(argv=None):
                 notes.append(warning)
                 print(f"repofresco: warning: {warning}",
                       file=sys.stderr)
-            for warning in stats.get("git_warnings", [])[:3]:
-                notes.append(_sanitize_terminal(warning)[:200])
+            git_warnings = stats.get("git_warnings", [])
+            if git_warnings:
+                notes.append(
+                    f"{len(git_warnings)} git warning(s) — "
+                    f"see stderr")
+            for warning in git_warnings[:3]:
                 print("repofresco: "
                       + _sanitize_terminal(warning),
                       file=sys.stderr)
