@@ -661,7 +661,7 @@ class Hardening(unittest.TestCase):
         self.assertIn("same.py", svg)  # tail kept, not head
         import re
         self.assertEqual(
-            len(re.findall(r"#[0-9a-f]{4} \(", svg)), 2)
+            len(re.findall(r" #\d \(", svg)), 2)
 
     def run_cli(self, *args, cwd=None, env=None):
         return subprocess.run(
@@ -1086,7 +1086,7 @@ class AuditRound5(unittest.TestCase):
         svg = rf.render_svg("t", stats)
         import re
         self.assertEqual(
-            len(re.findall(r"b#[0-9a-f]{4} \(", svg)), 2)
+            len(re.findall(r"b #\d \(", svg)), 2)
 
     def test_rename_away_then_target_reused_by_rename(self):
         # Chronology: a->b, b->d (b vacated), c->b. The c
