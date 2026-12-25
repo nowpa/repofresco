@@ -890,7 +890,7 @@ class AuditRound2(unittest.TestCase):
         svg = rf.render_svg("t", stats)
         import re
         self.assertEqual(
-            len(re.findall(r"Sam #\\d", svg)), 2)
+            len(re.findall(r"Sam #\d", svg)), 2)
 
     def test_grapheme_truncation_never_splits_emoji(self):
         family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
