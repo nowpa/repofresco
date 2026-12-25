@@ -1,0 +1,29 @@
+name: Scorecard
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+permissions: read-all
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@df56f2da613afd0cc697279be0dc6885df9bce34 # main 2026-12-25
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@43823006c2d6e078f030f23b810e689de02a1268 # main 2026-12-25
+        with:
+          sarif_file: results.sarif

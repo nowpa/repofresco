@@ -1,89 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img">
-<title>demo-repository — git history poster</title>
-<desc>Git history poster for demo-repository: 170 commits by 4 authors, 2025-01-08 to 2025-10-11 (author dates, UTC).</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="poster-title poster-desc">
+<title id="poster-title">demo-repository — git history poster</title>
+<desc id="poster-desc">Git history poster for demo-repository: 170 commits by 4 authors, 2025-01-08 to 2025-10-11 (author dates, UTC). Caveats: synthetic demo data.</desc>
 <clipPath id="poster-clip"><rect width="1200" height="630"/></clipPath>
 <g clip-path="url(#poster-clip)">
 <rect width="1200" height="630" fill="#171310"/>
 <rect x="0" y="0" width="1200" height="8" fill="#e07a5f"/>
-<text x="56" y="78" font-size="44" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">demo-repository</text>
-<text x="56" y="112" font-size="17" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-01-08 → 2025-10-11   ·   painted by RepoFresco</text>
-<rect x="56" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="74" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">COMMITS</text>
-<text x="74" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">170</text>
-<rect x="277" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="294.8" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">AUTHORS</text>
-<text x="294.8" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">4</text>
-<rect x="498" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="515.6" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">ACTIVE DAYS</text>
-<text x="515.6" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">111</text>
-<rect x="718" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="736.4" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LONGEST STREAK</text>
-<text x="736.4" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">5d</text>
-<rect x="939" y="136" width="205" height="84" rx="12" fill="#221c17"/>
-<text x="957.2" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LINES</text>
-<text x="957.2" y="200" font-size="19" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
-<rect x="56" y="248" width="660" height="250" rx="12" fill="#221c17"/>
-<text x="78" y="282" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">RHYTHM</text>
-<text x="694" y="282" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">commits per week (bucket start)</text>
-<rect x="80.5" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-06: 4</title></rect>
-<rect x="95.9" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-13: 4</title></rect>
-<rect x="111.3" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-20: 6</title></rect>
-<rect x="126.7" y="438.8" width="10.5" height="19.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-27: 1</title></rect>
-<rect x="142.1" y="419.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-03: 2</title></rect>
-<rect x="157.5" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-10: 6</title></rect>
-<rect x="172.9" y="438.8" width="10.5" height="19.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-17: 1</title></rect>
-<rect x="188.3" y="438.8" width="10.5" height="19.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-24: 1</title></rect>
-<rect x="203.7" y="419.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-03: 2</title></rect>
-<rect x="219.1" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-10: 6</title></rect>
-<rect x="234.5" y="419.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-17: 2</title></rect>
-<rect x="249.9" y="361.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-24: 5</title></rect>
-<rect x="265.3" y="323.2" width="10.5" height="134.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-31: 7</title></rect>
-<rect x="280.7" y="323.2" width="10.5" height="134.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-04-07: 7</title></rect>
-<rect x="296.1" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-04-14: 6</title></rect>
-<rect x="311.5" y="304.0" width="10.5" height="154.0" rx="2" fill="#e07a5f" opacity="0.92"><title>2025-04-21: 8</title></rect>
-<rect x="326.9" y="361.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-04-28: 5</title></rect>
-<rect x="342.3" y="304.0" width="10.5" height="154.0" rx="2" fill="#e07a5f" opacity="0.92"><title>2025-05-05: 8</title></rect>
-<rect x="357.7" y="304.0" width="10.5" height="154.0" rx="2" fill="#e07a5f" opacity="0.92"><title>2025-05-12: 8</title></rect>
-<rect x="373.1" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-05-19: 4</title></rect>
-<rect x="388.5" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-05-26: 4</title></rect>
-<rect x="403.9" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-02: 6</title></rect>
-<rect x="419.3" y="400.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-09: 3</title></rect>
-<rect x="434.7" y="400.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-16: 3</title></rect>
-<rect x="450.1" y="400.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-23: 3</title></rect>
-<rect x="465.5" y="361.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-30: 5</title></rect>
-<rect x="480.9" y="400.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-07: 3</title></rect>
-<rect x="496.3" y="361.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-14: 5</title></rect>
-<rect x="511.7" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-21: 4</title></rect>
-<rect x="527.1" y="419.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-28: 2</title></rect>
-<rect x="542.5" y="400.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-04: 3</title></rect>
-<rect x="557.9" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-11: 6</title></rect>
-<rect x="573.3" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-18: 4</title></rect>
-<rect x="588.7" y="419.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-25: 2</title></rect>
-<rect x="604.1" y="361.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-01: 5</title></rect>
-<rect x="619.5" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-08: 4</title></rect>
-<rect x="634.9" y="400.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-15: 3</title></rect>
-<rect x="650.3" y="381.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-22: 4</title></rect>
-<rect x="665.7" y="419.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-29: 2</title></rect>
-<rect x="681.1" y="342.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-10-06: 6</title></rect>
-<text x="78" y="482" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-01-06</text>
-<text x="694" y="482" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-10-06</text>
-<text x="174" y="282" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">peak 8</text>
-<rect x="740" y="248" width="404" height="250" rx="12" fill="#221c17"/>
-<text x="762" y="282" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">AUTHORS</text>
-<text x="762" y="309" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Ben</text>
-<rect x="762" y="314" width="270.0" height="7" rx="3.5" fill="#e07a5f"/>
-<text x="1122" y="309" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">44</text>
-<text x="762" y="343" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Dev</text>
-<rect x="762" y="348" width="263.9" height="7" rx="3.5" fill="#e9c46a"/>
-<text x="1122" y="343" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">43</text>
-<text x="762" y="377" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Ada</text>
-<rect x="762" y="382" width="257.7" height="7" rx="3.5" fill="#81b29a"/>
-<text x="1122" y="377" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">42</text>
-<text x="762" y="411" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Chia</text>
-<rect x="762" y="416" width="251.6" height="7" rx="3.5" fill="#f2cc8f"/>
-<text x="1122" y="411" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">41</text>
-<text x="56" y="522" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">FILE HOTSPOTS (top 3 of 8 files)</text>
-<text x="56" y="550" font-size="16" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">src/db.py (58)   ·   src/util.py (51)   ·   pyproject.toml (51)</text>
-<text x="56" y="584" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">busiest day 2025-03-14 (5 commits)   ·   earliest author date 2025-01-08   ·   latest author date 2025-10-11 (UTC)</text>
+<text x="56" y="72" font-size="44" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">demo-repository</text>
+<text x="56" y="104" font-size="17" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-01-08 → 2025-10-11   ·   painted by RepoFresco</text>
+<rect x="56" y="124" width="205" height="84" rx="12" fill="#221c17"/>
+<text x="74" y="154" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">COMMITS</text>
+<text x="74" y="188" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">170</text>
+<rect x="277" y="124" width="205" height="84" rx="12" fill="#221c17"/>
+<text x="294.8" y="154" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">AUTHORS</text>
+<text x="294.8" y="188" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">4</text>
+<rect x="498" y="124" width="205" height="84" rx="12" fill="#221c17"/>
+<text x="515.6" y="154" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">ACTIVE DAYS</text>
+<text x="515.6" y="188" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">111</text>
+<rect x="718" y="124" width="205" height="84" rx="12" fill="#221c17"/>
+<text x="736.4" y="154" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LONGEST STREAK</text>
+<text x="736.4" y="188" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">5d</text>
+<rect x="939" y="124" width="205" height="84" rx="12" fill="#221c17"/>
+<text x="957.2" y="154" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LINES</text>
+<text x="957.2" y="188" font-size="19" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
+<rect x="56" y="224" width="660" height="250" rx="12" fill="#221c17"/>
+<text x="78" y="258" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">RHYTHM</text>
+<text x="694" y="258" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">commits per week (bucket start)</text>
+<rect x="80.5" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-06: 4</title></rect>
+<rect x="95.9" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-13: 4</title></rect>
+<rect x="111.3" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-20: 6</title></rect>
+<rect x="126.7" y="414.8" width="10.5" height="19.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-01-27: 1</title></rect>
+<rect x="142.1" y="395.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-03: 2</title></rect>
+<rect x="157.5" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-10: 6</title></rect>
+<rect x="172.9" y="414.8" width="10.5" height="19.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-17: 1</title></rect>
+<rect x="188.3" y="414.8" width="10.5" height="19.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-02-24: 1</title></rect>
+<rect x="203.7" y="395.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-03: 2</title></rect>
+<rect x="219.1" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-10: 6</title></rect>
+<rect x="234.5" y="395.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-17: 2</title></rect>
+<rect x="249.9" y="337.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-24: 5</title></rect>
+<rect x="265.3" y="299.2" width="10.5" height="134.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-03-31: 7</title></rect>
+<rect x="280.7" y="299.2" width="10.5" height="134.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-04-07: 7</title></rect>
+<rect x="296.1" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-04-14: 6</title></rect>
+<rect x="311.5" y="280.0" width="10.5" height="154.0" rx="2" fill="#e07a5f" opacity="0.92"><title>2025-04-21: 8</title></rect>
+<rect x="326.9" y="337.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-04-28: 5</title></rect>
+<rect x="342.3" y="280.0" width="10.5" height="154.0" rx="2" fill="#e07a5f" opacity="0.92"><title>2025-05-05: 8</title></rect>
+<rect x="357.7" y="280.0" width="10.5" height="154.0" rx="2" fill="#e07a5f" opacity="0.92"><title>2025-05-12: 8</title></rect>
+<rect x="373.1" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-05-19: 4</title></rect>
+<rect x="388.5" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-05-26: 4</title></rect>
+<rect x="403.9" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-02: 6</title></rect>
+<rect x="419.3" y="376.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-09: 3</title></rect>
+<rect x="434.7" y="376.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-16: 3</title></rect>
+<rect x="450.1" y="376.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-23: 3</title></rect>
+<rect x="465.5" y="337.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-06-30: 5</title></rect>
+<rect x="480.9" y="376.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-07: 3</title></rect>
+<rect x="496.3" y="337.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-14: 5</title></rect>
+<rect x="511.7" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-21: 4</title></rect>
+<rect x="527.1" y="395.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-07-28: 2</title></rect>
+<rect x="542.5" y="376.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-04: 3</title></rect>
+<rect x="557.9" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-11: 6</title></rect>
+<rect x="573.3" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-18: 4</title></rect>
+<rect x="588.7" y="395.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-08-25: 2</title></rect>
+<rect x="604.1" y="337.8" width="10.5" height="96.2" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-01: 5</title></rect>
+<rect x="619.5" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-08: 4</title></rect>
+<rect x="634.9" y="376.2" width="10.5" height="57.8" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-15: 3</title></rect>
+<rect x="650.3" y="357.0" width="10.5" height="77.0" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-22: 4</title></rect>
+<rect x="665.7" y="395.5" width="10.5" height="38.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-09-29: 2</title></rect>
+<rect x="681.1" y="318.5" width="10.5" height="115.5" rx="2" fill="#81b29a" opacity="0.92"><title>2025-10-06: 6</title></rect>
+<text x="78" y="458" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-01-06</text>
+<text x="694" y="458" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">2025-10-06</text>
+<text x="174" y="258" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">peak 8</text>
+<rect x="740" y="224" width="404" height="250" rx="12" fill="#221c17"/>
+<text x="762" y="258" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">AUTHORS</text>
+<text x="762" y="285" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Ben</text>
+<rect x="762" y="290" width="270.0" height="7" rx="3.5" fill="#e07a5f"/>
+<text x="1122" y="285" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">44</text>
+<text x="762" y="319" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Dev</text>
+<rect x="762" y="324" width="263.9" height="7" rx="3.5" fill="#e9c46a"/>
+<text x="1122" y="319" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">43</text>
+<text x="762" y="353" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Ada</text>
+<rect x="762" y="358" width="257.7" height="7" rx="3.5" fill="#81b29a"/>
+<text x="1122" y="353" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">42</text>
+<text x="762" y="387" font-size="15" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">Chia</text>
+<rect x="762" y="392" width="251.6" height="7" rx="3.5" fill="#f2cc8f"/>
+<text x="1122" y="387" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">41</text>
+<text x="56" y="490" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">FILE HOTSPOTS (top 3 of 8 files ever touched)</text>
+<text x="56" y="518" font-size="16" fill="#f3e9dc" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">src/db.py (58)   ·   src/util.py (51)   ·   pyproject.toml (51)</text>
+<text x="56" y="548" font-size="15" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">busiest day 2025-03-14 (5 commits)   ·   earliest author date 2025-01-08   ·   latest author date 2025-10-11 (UTC)</text>
+<text x="56" y="574" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">synthetic demo data</text>
 </g>
 </svg>

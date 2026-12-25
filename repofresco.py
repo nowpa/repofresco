@@ -30,7 +30,7 @@ import unicodedata
 
 # On `main` between releases this carries a .dev0 suffix so
 # `--version` never claims unreleased code is the last release.
-__version__ = "0.1.2.dev0"
+__version__ = "0.2.0.dev0"
 
 
 class RepoFrescoError(Exception):
@@ -138,6 +138,88 @@ def _git_cmd(repo, *args):
 
 
 _DEADLINE = [None]  # monotonic global deadline, set in main()
+_QUERY_CACHE = {}  # (repo, args) -> result, CLI run only
+_CACHE_ON = [False]
+
+
+def _run_capped(cmd, cap, timeout, err_out=None):
+    """Run a git query keeping at most `cap` bytes of stdout.
+
+    capture_output would buffer unbounded output before any
+    size check — a crafted repo (millions of refs, a huge
+    status) could OOM the poster before the 4 MiB cap ever
+    applied. Returns (returncode, stdout_bytes, huge);
+    returncode is None on timeout/spawn failure. stdin is
+    DEVNULL and stderr is discarded: aux queries never prompt
+    and never inherit the terminal."""
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if err_out is not None
+            else subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=_git_env())
+    except OSError:
+        return None, b"", False
+    if err_out is not None:
+        def drain_err():
+            kept = 0
+            try:
+                while True:
+                    chunk = proc.stderr.read1(65536) \
+                        if hasattr(proc.stderr, "read1") \
+                        else proc.stderr.read(65536)
+                    if not chunk:
+                        break
+                    if kept < 65536:
+                        err_out.append(chunk[:65536 - kept])
+                        kept += len(err_out[-1])
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=drain_err, daemon=True).start()
+    chunks, total, huge = [], [0], [False]
+
+    def drain():
+        try:
+            while True:
+                chunk = proc.stdout.read1(65536) \
+                    if hasattr(proc.stdout, "read1") \
+                    else proc.stdout.read(65536)
+                if not chunk:
+                    break
+                total[0] += len(chunk)
+                if total[0] > cap:
+                    huge[0] = True
+                    proc.kill()
+                    break
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        reader.join(timeout=2)
+        return None, b"", huge[0]
+    reader.join(timeout=2)
+    try:
+        proc.stdout.close()
+    except OSError:
+        pass
+    return proc.returncode, b"".join(chunks), huge[0]
+
+
+def _query_timeout():
+    timeout = 30
+    if _DEADLINE[0] is not None:
+        remaining = _DEADLINE[0] - time.monotonic()
+        if remaining <= 0:
+            return None
+        timeout = min(timeout, remaining)
+    return timeout
 
 
 def _git_ok(repo, *args):
@@ -145,25 +227,53 @@ def _git_ok(repo, *args):
 
     Decoded with surrogateescape so non-UTF-8 paths/names stay
     distinct instead of collapsing into the same U+FFFD string."""
-    timeout = 30
-    if _DEADLINE[0] is not None:
-        remaining = _DEADLINE[0] - time.monotonic()
-        if remaining <= 0:
-            return None
-        timeout = min(timeout, remaining)
-    try:
-        proc = subprocess.run(_git_cmd(repo, *args),
-                              capture_output=True, text=True,
-                              encoding="utf-8",
-                              errors="surrogateescape",
-                              stdin=subprocess.DEVNULL,
-                              env=_git_env(), timeout=timeout)
-    except (FileNotFoundError, subprocess.TimeoutExpired,
-            OSError):
+    key = (repo, args)
+    if _CACHE_ON[0] and key in _QUERY_CACHE:
+        return _QUERY_CACHE[key]
+    timeout = _query_timeout()
+    if timeout is None:
         return None
-    if proc.returncode != 0 or len(proc.stdout) > 4 * 1024 * 1024:
-        return None
-    return proc.stdout.strip()
+    rc, out, huge = _run_capped(_git_cmd(repo, *args),
+                                4 * 1024 * 1024, timeout)
+    if rc != 0 or huge:
+        result = None
+    else:
+        result = out.decode("utf-8", "surrogateescape").strip()
+    if _CACHE_ON[0]:
+        _QUERY_CACHE[key] = result
+    return result
+
+
+def _git_query(repo, *args):
+    """Like _git_ok but distinguishes failure modes for
+    fail-closed scope checks. Returns (state, stdout) where
+    state is "ok", "fail" (non-zero exit / timeout / no git),
+    or "huge" (output over the 4 MiB cap — the query worked
+    but the answer is too big to trust as a complete list)."""
+    state, out, _rc = _git_query_rc(repo, *args)
+    return state, out
+
+
+def _git_query_rc(repo, *args):
+    key = ("query", repo, args)
+    if _CACHE_ON[0] and key in _QUERY_CACHE:
+        return _QUERY_CACHE[key]
+    timeout = _query_timeout()
+    if timeout is None:
+        return "fail", None, None
+    rc, out, huge = _run_capped(_git_cmd(repo, *args),
+                                4 * 1024 * 1024, timeout)
+    if huge:
+        result = ("huge", None, rc)
+    elif rc != 0:
+        result = ("fail", None, rc)
+    else:
+        result = ("ok",
+                  out.decode("utf-8", "surrogateescape").strip(),
+                  rc)
+    if _CACHE_ON[0]:
+        _QUERY_CACHE[key] = result
+    return result
 
 
 # ---------------------------------------------------------------- data
@@ -206,6 +316,31 @@ def _parse_date(text):
             day -= 1
 
 
+def _date_was_clamped(text):
+    """True when _parse_date had to clamp an out-of-range date
+    into 0001..9999, so the poster can label it instead of
+    presenting 9999-12-31 as a real author date."""
+    text = text.strip()
+    if re.fullmatch(r"-?\d+", text) and len(text) <= 18:
+        days = int(text) // 86400
+        ordinal = _EPOCH.toordinal() + days
+        return not (datetime.date.min.toordinal() <= ordinal
+                    <= datetime.date.max.toordinal())
+    m = re.match(r"(-?\d+)-(\d{1,2})-(\d{1,2})", text)
+    if not m:
+        return False
+    year, month, day = (int(m.group(1)), int(m.group(2)),
+                        int(m.group(3)))
+    if not (1 <= year <= 9999 and 1 <= month <= 12
+            and 1 <= day <= 31):
+        return True
+    try:
+        datetime.date(year, month, day)
+        return False
+    except ValueError:
+        return True
+
+
 def _parse_tokens(tokens):
     """Yield commit dicts from an iterable of NUL-separated tokens
     in `git log -z --numstat` format (see parse_log). Streaming:
@@ -234,6 +369,8 @@ def _parse_tokens(tokens):
         date = _parse_date(date_s)
         files, renames, added, deleted, binary = [], [], 0, 0, 0
         gitlinks = set()
+        added_files, deleted_files, copies = [], [], []
+        raw_status = {}  # path -> status letter (A/M/D/T/R/C)
         first_entry = True
         while True:
             entry = next_token()
@@ -251,8 +388,29 @@ def _parse_tokens(tokens):
                 modes = fields[:2]
                 raw_path = next_token()
                 if status[:1] in ("R", "C"):
-                    raw_path = next_token()
-                if raw_path and "160000" in modes:
+                    # Two paths follow: old, then new. Lineage
+                    # needs both; a copy is not a rename (the
+                    # source keeps its own history).
+                    raw_new = next_token()
+                    if raw_path and raw_new:
+                        if status[:1] == "C":
+                            copies.append((raw_path, raw_new))
+                        raw_status[raw_new] = status[:1]
+                    raw_path = raw_new
+                elif raw_path and status:
+                    raw_status[raw_path] = status[:1]
+                    if status[:1] == "A":
+                        added_files.append(raw_path)
+                    elif status[:1] == "D":
+                        deleted_files.append(raw_path)
+                if raw_path and "160000" in modes and \
+                        not (len(modes) == 2
+                             and modes.count("160000") == 1
+                             and "000000" not in modes):
+                    # Pure gitlink add/remove/pointer bump: 0
+                    # lines. A gitlink<->file typechange counts
+                    # the file side's lines instead of
+                    # swallowing them.
                     gitlinks.add(raw_path)
                 continue
             parts = entry.split("\t", 2)
@@ -265,7 +423,7 @@ def _parse_tokens(tokens):
                 if old is None or new is None:
                     break
                 path = new
-                if old and new:
+                if old and new and (old, new) not in copies:
                     renames.append((old, new))
             # Real git counts fit easily; the length guard keeps a
             # crafted stream from building a giant int.
@@ -290,6 +448,10 @@ def _parse_tokens(tokens):
             "subject": "",
             "files": files,
             "renames": renames,
+            "copies": copies,
+            "added_files": added_files,
+            "deleted_files": deleted_files,
+            "date_clamped": _date_was_clamped(date_s),
             "added": added,
             "deleted": deleted,
             "binary": binary,
@@ -314,21 +476,30 @@ def parse_log(text):
 
 def is_shallow(repo):
     """True for a shallow clone, whose poster would otherwise
-    present truncated history as the whole story."""
-    return _git_ok(repo, "rev-parse",
-                   "--is-shallow-repository") == "true"
+    present truncated history as the whole story. None when
+    the query fails — unknown must not read as "complete"."""
+    state, out = _git_query(repo, "rev-parse",
+                            "--is-shallow-repository")
+    if state != "ok":
+        return None
+    return out == "true"
 
 
 def shallow_shas(repo):
     """Boundary commits of a shallow clone. git diffs them against
     the empty tree, so their numstat counts the whole tree as
     added; the poster excludes their file/line counts (the commit
-    itself still counts) instead of inflating LINES."""
-    path = _git_ok(repo, "rev-parse", "--git-path", "shallow")
-    if not path:
-        return frozenset()
+    itself still counts) instead of inflating LINES. None when
+    the boundary list cannot be read (fail-closed: the caller
+    labels the poster instead of trusting the counts)."""
+    state, path = _git_query(repo, "rev-parse", "--git-path",
+                             "shallow")
+    if state != "ok" or not path:
+        return None
     if not os.path.isabs(path):
         path = os.path.join(repo, path)
+    if not os.path.exists(path):
+        return frozenset()
     try:
         fd = os.open(path, os.O_RDONLY
                      | getattr(os, "O_NONBLOCK", 0))
@@ -337,7 +508,7 @@ def shallow_shas(repo):
             info = os.fstat(fd)
             if not stat_mod.S_ISREG(info.st_mode) or \
                     info.st_size > 4 * 1024 * 1024:
-                return frozenset()
+                return None
             data = os.read(fd, 4 * 1024 * 1024)
         finally:
             os.close(fd)
@@ -346,42 +517,144 @@ def shallow_shas(repo):
                          for line in text.splitlines()
                          if line.strip())
     except OSError:
-        return frozenset()
+        return None
+
+
+# Ref namespaces that never hold history the poster should warn
+# about: the stash is reported separately, replace refs are
+# ignored by design, notes point at note trees (not history),
+# (bisect/custom refs do hold history and are counted).
+_NON_HISTORY_REF_PREFIXES = ("refs/stash", "refs/replace/",
+                             "refs/notes/")
 
 
 def other_ref_commits(repo):
-    """Commits on branches/tags/remotes/stash that HEAD cannot
-    reach. The poster paints HEAD's history; unmerged work must
-    be labelled, not silently omitted."""
+    """Commits on branches/tags/remotes, other worktrees' HEADs,
+    and custom refs (refs/pull/*, refs/original/*, ...) that
+    HEAD cannot reach. The poster paints HEAD's history;
+    unmerged work must be labelled, not silently omitted.
+    Returns None when the check itself fails — a failed query
+    must never read as "nothing outside HEAD" (fail-closed)."""
+    state, listing = _git_query(repo, "worktree", "list",
+                                "--porcelain", "-z")
+    if state != "ok":
+        return None
     heads = []
-    listing = _git_ok(repo, "worktree", "list", "--porcelain",
-                      "-z")
-    if listing:
-        for field in listing.split("\x00"):
-            if field.startswith("HEAD "):
-                sha = field[5:].strip()
-                if sha and set(sha) != {"0"}:
-                    heads.append(sha)
+    for field in listing.split("\x00"):
+        if field.startswith("HEAD "):
+            sha = field[5:].strip()
+            if sha and set(sha) != {"0"}:
+                heads.append(sha)
+    # Enumerate custom refs explicitly: --branches/--tags/
+    # --remotes silently skip refs/pull/* and any other
+    # namespace a forge or tool invented.
+    state, refs = _git_query(
+        repo, "for-each-ref",
+        "--format=%(refname)%00%(objecttype)%00%(*objecttype)"
+        "%00%(objectname)%00%(*objectname)")
+    if state != "ok":
+        return None
+    tips = list(heads)
+    for line in refs.splitlines():
+        fields = line.split("\x00")
+        if len(fields) != 5:
+            continue
+        refname, objtype, peeled_type, oid, peeled = fields
+        if refname.startswith(("refs/heads/", "refs/tags/",
+                               "refs/remotes/")):
+            continue  # covered by the rev-list flags below
+        if refname == "refs/stash" or refname.startswith(
+                _NON_HISTORY_REF_PREFIXES):
+            continue
+        # Only refs that peel to a commit can hold history; a
+        # ref to a blob/tree is data, not unmerged work.
+        if peeled_type == "commit" and peeled:
+            tips.append(peeled)
+        elif objtype == "commit" and oid:
+            tips.append(oid)
+    # Pseudo-refs (FETCH_HEAD and friends) can hold commits no
+    # real ref reaches; enumerate them too. A pseudo-ref file
+    # that exists but does not peel to a commit is corrupt:
+    # fail closed instead of silently skipping it.
+    git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
+    for name in ("FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD",
+                 "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                 "REBASE_HEAD", "BISECT_HEAD"):
+        state, sha = _git_query(
+            repo, "rev-parse", "--verify", "-q",
+            f"{name}^{{commit}}")
+        if state == "ok" and sha:
+            tips.append(sha)
+        elif git_dir and os.path.exists(
+                os.path.join(git_dir, name)):
+            return None
     out = _git_ok(repo, "rev-list", "--count", "--branches",
-                  "--tags", "--remotes", *heads,
-                  "--not", "HEAD")
-    if out is None and heads:
-        # A stale/invalid worktree HEAD must not silence the
-        # warning; retry without the extra heads.
+                  "--tags", "--remotes", *tips, "--not", "HEAD")
+    if out is None and tips:
+        # A stale/invalid worktree HEAD or custom-ref tip must
+        # not silence the warning; retry with the standard
+        # namespaces, and if that works the count is a floor.
+        # Mark it unknown only if even that fails.
         out = _git_ok(repo, "rev-list", "--count", "--branches",
                       "--tags", "--remotes", "--not", "HEAD")
+        if out is not None:
+            try:
+                # Floor count plus an unknown remainder: report
+                # unknown unless the floor already proves some
+                # commits are outside (then the exact number is
+                # still not known, so stay fail-closed).
+                return None
+            except ValueError:
+                return None
     try:
-        return int(out) if out is not None else 0
+        return int(out) if out is not None else None
     except ValueError:
-        return 0
+        return None
 
 
 def stash_present(repo):
-    """A stash is work HEAD cannot reach; its internal parent
-    commits make a commit count misleading, so it is reported
-    as present/absent rather than counted."""
-    return _git_ok(repo, "rev-parse", "--verify", "-q",
-                   "refs/stash") is not None
+    """True when a stash holds work HEAD cannot reach; False
+    when there is no stash or its commits are already in HEAD
+    (a stash ref manually pointed at HEAD is not hidden work);
+    None when the check fails. Its internal parent commits make
+    a commit count misleading, so it is present/absent only."""
+    state, _ = _git_query(repo, "rev-parse", "--verify", "-q",
+                          "refs/stash^{commit}")
+    if state != "ok":
+        # rev-parse -q exits non-zero for "no such ref" and
+        # for real failures alike; distinguish via show-ref.
+        state2, out2 = _git_query(repo, "show-ref", "--verify",
+                                  "-q", "refs/stash")
+        if state2 == "ok":
+            return None  # ref exists but does not verify: odd
+        # show-ref -q also exits 1 when absent. A repository
+        # that cannot answer at all was already rejected by
+        # the log pass, so absence is the honest reading here
+        # only if a trivial query still works.
+        state3, _ = _git_query(repo, "rev-parse", "--git-dir")
+        return False if state3 == "ok" else None
+    state, out = _git_query(repo, "rev-list", "--count",
+                            "refs/stash", "--not", "HEAD")
+    if state != "ok":
+        return None
+    try:
+        return int(out) > 0
+    except (TypeError, ValueError):
+        return None
+
+
+def root_commit_count(repo):
+    """Number of root commits in HEAD's history, or None when
+    the query fails. Multiple roots (merged orphan histories)
+    are legitimate but worth labelling."""
+    state, out = _git_query(repo, "rev-list", "--count",
+                            "--max-parents=0", "HEAD")
+    if state != "ok":
+        return None
+    try:
+        return int(out)
+    except (TypeError, ValueError):
+        return None
 
 
 def _validate_repo(repo):
@@ -487,19 +760,27 @@ def _diff_driver_pins(repo):
     """Pin every configured diff driver's binary flag off, so a
     repo config `diff.<driver>.binary=true` plus a .gitattributes
     `diff=<driver>` cannot silently zero the line counts."""
-    out = _git_ok(repo, "config", "--get-regexp",
-                  r"^diff\..*\.binary$")
+    state, out, rc = _git_query_rc(
+        repo, "config", "--get-regexp", r"^diff\..*\.binary$")
+    if state == "huge":
+        return None  # too many drivers to pin: caller warns
+    if state == "fail" and rc != 1:
+        return None  # query failed (rc 1 = no drivers: fine)
     pins = []
-    if out:
+    if state == "ok" and out:
         for line in out.splitlines():
             key = line.split()[0] if line.split() else ""
             if key.startswith("diff.") and \
                     key.endswith(".binary"):
                 pins.append(f"{key}=false")
+    if len(pins) > 200:
+        # Pinning tens of thousands of drivers would blow the
+        # argv limit and traceback; warn instead (caller).
+        return None
     return pins
 
 
-def _log_command(repo):
+def _log_command(repo, pins=None):
     # %aN/%aE (not %an/%ae): respect .mailmap, so a renamed
     # author is not counted as two people on their own poster;
     # the email distinguishes same-named different people. %at:
@@ -518,18 +799,46 @@ def _log_command(repo):
                     "--no-ext-diff", "--no-textconv",
                     "--find-renames=50%",
                     f"--pretty=format:{fmt}")
-    for pin in _diff_driver_pins(repo):
+    if pins is None:
+        pins = _diff_driver_pins(repo) or []
+    for pin in pins:
         cmd[2:2] = ["-c", pin]
     return cmd
 
 
 def _segment_reader(stream, out_queue):
     """Split a byte stream into (text, delimiter) segments on
-    NUL and newline, capping each segment. Used for the
-    combined-diff pass, whose raw entries are NUL-separated and
-    whose patch lines are newline-separated in one stream."""
+    NUL and newline, capping each segment at 64 KiB like the
+    token reader. Used for the combined-diff pass, whose raw
+    entries are NUL-separated and whose patch lines are
+    newline-separated in one stream. Overflow keeps a hash
+    suffix so two long paths sharing a prefix stay distinct
+    instead of colliding at the cap."""
     buf = bytearray()
-    capped = False
+    overflow = None
+
+    def emit(delim):
+        nonlocal buf, overflow
+        token = bytes(buf)
+        if overflow is not None:
+            token += b"\xe2\x80\xa6#" \
+                + overflow.hexdigest()[:8].encode()
+            overflow = None
+        buf = bytearray()
+        out_queue.put((token.decode("utf-8", "surrogateescape"),
+                       delim))
+
+    def feed(piece):
+        nonlocal overflow
+        if overflow is not None:
+            overflow.update(piece)
+        elif len(buf) + len(piece) > _TOKEN_CAP:
+            keep = _TOKEN_CAP - len(buf)
+            buf.extend(piece[:keep])
+            overflow = hashlib.sha1(piece[keep:])
+        else:
+            buf.extend(piece)
+
     try:
         while True:
             chunk = stream.read1(65536) \
@@ -543,24 +852,14 @@ def _segment_reader(stream, out_queue):
                 candidates = [i for i in (idx_nul, idx_nl)
                               if i >= 0]
                 if not candidates:
-                    piece = chunk[start:]
-                    if len(buf) < 8192:
-                        buf += piece[:8192 - len(buf)]
-                    capped = True
+                    feed(chunk[start:])
                     break
                 idx = min(candidates)
-                piece = chunk[start:idx]
-                if len(buf) < 8192:
-                    buf += piece[:8192 - len(buf)]
-                out_queue.put((bytes(buf).decode(
-                    "utf-8", "surrogateescape"),
-                    chr(chunk[idx])))
-                buf = bytearray()
-                capped = False
+                feed(chunk[start:idx])
+                emit(chr(chunk[idx]))
                 start = idx + 1
-        if buf:
-            out_queue.put((bytes(buf).decode(
-                "utf-8", "surrogateescape"), ""))
+        if buf or overflow is not None:
+            emit("")
     except (OSError, ValueError):
         pass
     finally:
@@ -569,13 +868,38 @@ def _segment_reader(stream, out_queue):
 
 def _git_stream(repo, cmd, deadline, reader, warnings=None):
     """Yield items from a git subprocess, enforcing the shared
-    deadline and classifying failures as RepoFrescoError."""
-    errfile = tempfile.TemporaryFile()
+    deadline and classifying failures as RepoFrescoError.
+    stdin is DEVNULL (git must never prompt or read the
+    terminal) and stderr is drained keeping only the first
+    64 KiB, so a warning-spewing repo cannot fill a temp file."""
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=errfile, env=_git_env())
+                                stderr=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL,
+                                env=_git_env())
     except FileNotFoundError:
         raise RepoFrescoError("`git` binary not found on PATH")
+    except OSError as exc:
+        raise RepoFrescoError(
+            f"could not run git: {exc.strerror or exc}")
+    err_chunks = []
+
+    def drain_err():
+        kept = 0
+        try:
+            while True:
+                chunk = proc.stderr.read1(65536) \
+                    if hasattr(proc.stderr, "read1") \
+                    else proc.stderr.read(65536)
+                if not chunk:
+                    break
+                if kept < 65536:
+                    err_chunks.append(chunk[:65536 - kept])
+                    kept += len(err_chunks[-1])
+        except (OSError, ValueError):
+            pass
+
+    threading.Thread(target=drain_err, daemon=True).start()
     items = queue.Queue(maxsize=256)
     threading.Thread(target=reader, args=(proc.stdout, items),
                      daemon=True).start()
@@ -585,7 +909,7 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
             if remaining <= 0:
                 proc.kill()
                 raise RepoFrescoError(
-                    "git log timed out after 120 seconds (very "
+                    "git log timed out after 180 seconds (very "
                     "large history?)")
             try:
                 item = items.get(timeout=min(remaining, 5))
@@ -600,8 +924,7 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
-    errfile.seek(0)
-    stderr_text = errfile.read(65536).decode(
+    stderr_text = b"".join(err_chunks).decode(
         "utf-8", "surrogateescape")
     if proc.returncode != 0:
         raise _classify_log_failure(repo, stderr_text)
@@ -625,7 +948,7 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
     cmd = _git_cmd(repo, "log", "--merges", "--cc", "--raw",
                    "-z", "-p", "--no-color", "--topo-order",
                    "--no-ext-diff", "--no-textconv",
-                   "--pretty=format:%x00%H%x00")
+                   "--pretty=format:%x00%H%x00%at%x00")
     segments = _git_stream(repo, cmd, deadline, _segment_reader,
                            warnings=warnings)
     current = None
@@ -637,14 +960,18 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                 and not any(cur["deleted_cols"]):
             return None
         return {"sha": cur["sha"], "author": "", "email": "",
-                "date": datetime.date(1970, 1, 1), "subject": "",
+                "date": cur.get("date") or datetime.date(1970, 1, 1),
+                "subject": "",
                 "files": cur["files"],
                 "renames": cur.get("renames", []),
+                "added_files": cur.get("added_files", []),
+                "deleted_files": cur.get("deleted_files", []),
                 "added": cur["added"],
                 "deleted": max(cur["deleted_cols"] or [0]),
                 "binary": cur["binary"], "stats_only": True}
 
     pending_path = 0
+    pending_date = False
     for text, delim in segments:
         if delim == "\x00" and text == "":
             # Possible commit header: next segment is the sha.
@@ -667,6 +994,11 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                     if status and all(ch == "D" for ch in status):
                         current["deleted_files"].append(paths[0])
             continue
+        if pending_date and delim == "\x00":
+            if current is not None:
+                current["date"] = _parse_date(text)
+            pending_date = False
+            continue
         if delim == "\x00" and re.fullmatch(r"[0-9a-f]{40,64}",
                                              text):
             done = finish(current)
@@ -676,8 +1008,10 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                        "paths": [], "added_files": [],
                        "deleted_files": [], "added": 0,
                        "deleted_cols": [], "binary": 0,
-                       "width": 2, "in_hunk": False}
+                       "width": 2, "in_hunk": False,
+                       "date": None}
             pending_path = 0
+            pending_date = True
             continue
         if current is None:
             continue
@@ -757,6 +1091,12 @@ def _classify_log_failure(repo, stderr_text):
             f"repository has no commits yet: {repo}")
     if "missing" in stderr_text or "unable to read" in stderr_text \
             or "promisor" in stderr_text:
+        if is_shallow(repo):
+            return RepoFrescoError(
+                f"shallow clone {repo} is missing objects "
+                f"beyond its boundary and RepoFresco never "
+                f"fetches — run `git -C {repo} fetch "
+                f"--unshallow` yourself first, then retry")
         # Partial clone with objects not fetched. Lazy fetching is
         # disabled on purpose: RepoFresco never uses the network.
         return RepoFrescoError(
@@ -767,19 +1107,34 @@ def _classify_log_failure(repo, stderr_text):
     return RepoFrescoError(f"not a git repository: {repo} ({detail})")
 
 
-def read_stats(repo, progress=None):
+def read_stats(repo, progress=None, year=None):
     """Stream HEAD's history and return aggregated stats.
 
     Raises RepoFrescoError with a plain-language message and the
-    next step to try."""
+    next step to try. `year` keeps only commits whose UTC
+    author date falls in that year (evil-merge extras follow
+    their merge commit's author date)."""
     _validate_repo(repo)
-    boundary = shallow_shas(repo) if is_shallow(repo) \
-        else frozenset()
-    deadline = time.monotonic() + 120
+    shallow = is_shallow(repo)
+    boundary = shallow_shas(repo) if shallow else frozenset()
     git_warnings = []
-    main = _parse_tokens(_git_stream(repo, _log_command(repo),
-                                     deadline, _token_reader,
-                                     warnings=git_warnings))
+    if boundary is None:
+        git_warnings.append(
+            "warning: could not read the shallow boundary; "
+            "boundary file/line counts may be inflated")
+        boundary = frozenset()
+    # One 180-second budget for the whole run (set in main);
+    # the log passes share whatever is left of it.
+    deadline = _DEADLINE[0] or (time.monotonic() + 180)
+    pins = _diff_driver_pins(repo)
+    if pins is None:
+        git_warnings.append(
+            "warning: too many diff drivers configured to pin; "
+            "binary/text detection may follow repo config")
+        pins = []
+    main = _parse_tokens(_git_stream(
+        repo, _log_command(repo, pins=pins),
+        deadline, _token_reader, warnings=git_warnings))
     evil = _evil_merge_commits(repo, deadline, boundary,
                                warnings=git_warnings)
 
@@ -799,10 +1154,20 @@ def read_stats(repo, progress=None):
             yield pending
             pending = next(evil_iter, None)
 
-    stats = compute_stats(chained(), boundary_shas=boundary,
+    stream = chained()
+    if year is not None:
+        stream = (c for c in stream
+                  if c["date"] is not None
+                  and c["date"].year == year)
+    stats = compute_stats(stream, boundary_shas=boundary,
                           progress=progress)
     stats["git_warnings"] = git_warnings
+    stats["shallow"] = shallow
     if stats["total"] == 0:
+        if year is not None:
+            raise RepoFrescoError(
+                f"no commits with an author date in {year} "
+                f"in {repo} — drop --year or pick another year")
         raise RepoFrescoError(
             f"repository has no commits yet: {repo}")
     return stats
@@ -812,21 +1177,33 @@ def read_history(repo):
     """Return the commit list for `repo` (materialized; the CLI
     streams via read_stats instead). Kept for tests/tools."""
     _validate_repo(repo)
-    try:
-        proc = subprocess.run(_log_command(repo),
-                              capture_output=True, text=True,
-                              encoding="utf-8",
-                              errors="surrogateescape",
-                              env=_git_env(), timeout=120)
-    except FileNotFoundError:
-        raise RepoFrescoError("`git` binary not found on PATH")
-    except subprocess.TimeoutExpired:
+    timeout = _query_timeout()
+    if timeout is None:
         raise RepoFrescoError(
-            "git log timed out after 120 seconds (very large "
+            "git log timed out after 180 seconds (very large "
             "history?)")
-    if proc.returncode != 0:
-        raise _classify_log_failure(repo, proc.stderr)
-    commits = parse_log(proc.stdout)
+    # Materialized API, so stdout is capped instead of buffered
+    # without bound; the CLI streams via read_stats.
+    err_chunks = []
+    rc, out, huge = _run_capped(_log_command(repo),
+                                64 * 1024 * 1024,
+                                max(timeout, 180)
+                                if _DEADLINE[0] is None
+                                else timeout,
+                                err_out=err_chunks)
+    if huge:
+        raise RepoFrescoError(
+            "history too large to materialize (over 64 MiB of "
+            "log output); use the CLI, which streams")
+    if rc is None:
+        raise RepoFrescoError(
+            "git log timed out after 180 seconds (very large "
+            "history?)")
+    if rc != 0:
+        raise _classify_log_failure(
+            repo, b"".join(err_chunks).decode(
+                "utf-8", "surrogateescape"))
+    commits = parse_log(out.decode("utf-8", "surrogateescape"))
     if not commits:
         raise RepoFrescoError(
             f"repository has no commits yet: {repo}")
@@ -947,30 +1324,88 @@ def compute_stats(commits, boundary_shas=frozenset(),
                   progress=None):
     """Aggregate an iterable of commits (newest first) without
     retaining it. Memory is bounded by distinct authors, files,
-    and days — not by history size."""
+    and days — not by history size.
+
+    File lineage: walking newest-first, `active` maps each path
+    to the lineage (generation) that occupies it on the newer
+    side of the cursor. A rename continues its lineage under
+    the old name; a creation ends a lineage going backwards and
+    a deletion starts one, so a name reused by an unrelated
+    file (deleted, then recreated; renamed away, then reused
+    as another rename's target) is a separate hotspot even
+    though the display name is identical. Lineages are counted
+    by id, labelled by their newest name."""
     per_day = collections.Counter()
     authors = collections.Counter()
-    hotspots = collections.Counter()
-    rename_to = {}  # old path -> canonical (final) path
+    lineage_counts = collections.Counter()
+    lineage_labels = {}   # id -> display label (newest name)
+    active = {}           # label_key(path) -> lineage id
+    next_lineage = [0]
     total = added = deleted = binary_touches = 0
+    clamped_dates = 0
+    counts_capped = False
     first = last = None
     non_utf8 = False
 
-    def canonical(path):
-        # rename_to values are already path-compressed to the
-        # final name at registration, so this walk is short;
-        # caching across commits would go stale as the map grows.
-        seen = {path}
-        while True:
-            nxt = rename_to.get(path) \
-                or rename_to.get(_label_key(path))
-            if nxt is None or nxt in seen:
-                # A rename swap (a->b, b->a) forms a cycle; the
-                # lineage label is the last distinct name, not
-                # back at the start.
-                return path
-            seen.add(nxt)
-            path = nxt
+    def lineage_for(path):
+        nonlocal counts_capped
+        key = _label_key(path)
+        lid = active.get(key)
+        if lid is None:
+            if len(lineage_labels) >= 200000:
+                # Distinct-file cap: exact hotspot_count would
+                # need unbounded memory. Overflow touches share
+                # one bucket and the poster labels the count a
+                # lower bound instead of OOMing.
+                counts_capped = True
+                return -1
+            lid = next_lineage[0]
+            next_lineage[0] += 1
+            lineage_labels[lid] = key
+            active[key] = lid
+        return lid
+
+    def credit_files(c):
+        """Credit this commit's file touches to lineages, then
+        move `active` to the older side of the commit. All
+        resolutions snapshot the pre-commit mapping first, so a
+        rename swap (a->b, b->a) or rename+recreate in one
+        commit resolves against the newer state."""
+        renames = [(o, n) for o, n in c.get("renames", [])
+                   if o and n]
+        copies = [(o, n) for o, n in c.get("copies", [])
+                  if o and n]
+        added_files = list(c.get("added_files", []))
+        deleted_files = list(c.get("deleted_files", []))
+        # Snapshot: resolve every touched path before mutating.
+        resolved = {}
+        for path in c["files"]:
+            if path not in resolved:
+                resolved[path] = lineage_for(path)
+        for _old, new in renames + copies:
+            if new not in resolved:
+                resolved[new] = lineage_for(new)
+        for path in added_files + deleted_files:
+            if path not in resolved:
+                resolved[path] = lineage_for(path)
+        credited = set()
+        for path in c["files"]:
+            credited.add(resolved[path])
+        lineage_counts.update(sorted(credited))
+        # Move to the older side: creations and rename/copy
+        # targets did not exist before this commit; rename
+        # sources and deleted files did.
+        for path in added_files:
+            if active.get(_label_key(path)) == resolved[path]:
+                del active[_label_key(path)]
+        for _old, new in renames + copies:
+            if active.get(_label_key(new)) == resolved[new]:
+                del active[_label_key(new)]
+        for old, new in renames:
+            active[_label_key(old)] = resolved[new]
+        for path in deleted_files:
+            active[_label_key(path)] = resolved[path]
+        return resolved
 
     for c in commits:
         if c.get("stats_only"):
@@ -979,17 +1414,9 @@ def compute_stats(commits, boundary_shas=frozenset(),
             added += c["added"]
             deleted += c["deleted"]
             binary_touches += c.get("binary", 0)
-            hotspots.update(
-                _label_key(canonical(path))
-                for path in sorted(set(c["files"])))
             non_utf8 = non_utf8 or any(
                 _has_surrogate(path) for path in c["files"])
-            for old, new in c.get("renames", []):
-                # Register only: older touches of `old` resolve
-                # to `new`; a file recreated under `old` after
-                # the merge was already credited and stays put.
-                rename_to[_label_key(old)] = _label_key(
-                    canonical(new))
+            credit_files(c)
             continue
         total += 1
         if progress and total % 50000 == 0:
@@ -998,6 +1425,8 @@ def compute_stats(commits, boundary_shas=frozenset(),
         per_day[day] += 1
         first = day if first is None or day < first else first
         last = day if last is None or day > last else last
+        if c.get("date_clamped"):
+            clamped_dates += 1
         # NFC: the same author committed from macOS (NFD) and
         # Linux (NFC) is one person, not two. Invisible format
         # characters (ZWSP, bidi marks) do not make a new person
@@ -1008,7 +1437,11 @@ def compute_stats(commits, boundary_shas=frozenset(),
         non_utf8 = non_utf8 or _has_surrogate(author)
         email = unicodedata.normalize(
             "NFC", c.get("email", "")).strip().lower()
-        authors[_label_key(author + "\x00" + email)] += 1
+        akey = _label_key(author + "\x00" + email)
+        if akey in authors or len(authors) < 200000:
+            authors[akey] += 1
+        else:
+            counts_capped = True
         if c["sha"] in boundary_shas:
             # Shallow boundary: git diffed it against the empty
             # tree; counting that would inflate LINES/hotspots
@@ -1017,25 +1450,9 @@ def compute_stats(commits, boundary_shas=frozenset(),
         added += c["added"]
         deleted += c["deleted"]
         binary_touches += c.get("binary", 0)
-        credited = set()
         for path in c["files"]:
             non_utf8 = non_utf8 or _has_surrogate(path)
-            credited.add(_label_key(canonical(path)))
-        hotspots.update(sorted(credited))
-        # Register renames after crediting this commit: walking
-        # newest-first, earlier commits under the old name then
-        # resolve to the final name, so a rename chain
-        # a -> b -> c is one hotspot, not three. A file recreated
-        # under the old name after the rename was already seen
-        # (newer) and keeps its own count.
-        # Snapshot targets before registering any of this
-        # commit's renames: a swap (a->b, b->a) must resolve
-        # both against the pre-swap mapping.
-        pending = [(old, canonical(new))
-                   for old, new in c.get("renames", [])]
-        for old, target in pending:
-            if old != target:
-                rename_to[_label_key(old)] = _label_key(target)
+        credit_files(c)
     if total == 0:
         return {"total": 0, "authors": [], "author_count": 0,
                 "hotspots": [], "first": None, "last": None,
@@ -1044,11 +1461,22 @@ def compute_stats(commits, boundary_shas=frozenset(),
                 "longest_streak": 0,
                 "rhythm": ("commits per week", []),
                 "hotspot_count": 0, "binary_touches": 0,
+                "clamped_dates": 0, "counts_capped": False,
                 "non_utf8_labels": False}
     # Ties go to the earliest day (documented, deterministic).
     busiest_day, busiest_count = max(
         per_day.items(),
         key=lambda kv: (kv[1], -kv[0].toordinal()))
+    # Hotspot keys stay plain paths unless two lineages share a
+    # display name; then a generation suffix keeps them apart
+    # (the renderer strips it and hash-disambiguates).
+    label_totals = collections.Counter(lineage_labels.values())
+    hotspot_items = []
+    for lid, count in lineage_counts.items():
+        label = lineage_labels.get(lid, "(more files)")
+        if label_totals[label] > 1:
+            label = f"{label}\x00{lid}"
+        hotspot_items.append((label, count))
     return {
         "total": total,
         # Only the displayed top entries are sorted out of the
@@ -1057,7 +1485,7 @@ def compute_stats(commits, boundary_shas=frozenset(),
         "authors": heapq.nlargest(6, authors.items(),
                                   key=lambda kv: kv[1]),
         "author_count": len(authors),
-        "hotspots": heapq.nlargest(3, hotspots.items(),
+        "hotspots": heapq.nlargest(3, hotspot_items,
                                    key=lambda kv: kv[1]),
         "first": first,
         "last": last,
@@ -1068,8 +1496,10 @@ def compute_stats(commits, boundary_shas=frozenset(),
         "deleted": deleted,
         "longest_streak": _longest_streak(sorted(per_day)),
         "rhythm": _rhythm(per_day),
-        "hotspot_count": len(hotspots),
+        "hotspot_count": len(lineage_counts),
         "binary_touches": binary_touches,
+        "clamped_dates": clamped_dates,
+        "counts_capped": counts_capped,
         "non_utf8_labels": non_utf8,
     }
 
@@ -1339,7 +1769,7 @@ def _text(x, y, s, size, fill=INK, weight="normal", anchor="start",
         # the text overflow. textLength remains only as the last
         # resort below the minimum readable size. Short labels
         # keep their natural size (and the demo poster is stable).
-        size = max(9, int(max_width / max(est, 0.1)))
+        size = max(11, int(max_width / max(est, 0.1)))
         if est * size > max_width:
             extra += (f' textLength="{max_width:.0f}" '
                       f'lengthAdjust="spacingAndGlyphs"')
@@ -1370,11 +1800,11 @@ def _disambiguate(pairs):
     return out
 
 
-def _bars(x, y, w, rows, color_offset=0):
+def _bars(x, y, w, rows, color_offset=0, ink=INK, muted=MUTED):
     """Horizontal labelled bars. rows: [(label, value), ...]"""
     out = []
     if not rows:
-        return [_text(x, y + 16, "no data", 15, MUTED)]
+        return [_text(x, y + 16, "no data", 15, muted)]
     displays = _disambiguate(
         [(label, _truncate(_clean(label.split("\x00")[0]), 34))
          for label, _ in rows])
@@ -1382,45 +1812,96 @@ def _bars(x, y, w, rows, color_offset=0):
     for i, ((label, value), display) in enumerate(
             zip(rows, displays)):
         ry = y + i * 34
-        out.append(_text(x, ry + 15, display, 15,
+        out.append(_text(x, ry + 15, display, 15, ink,
                          max_width=w - 76))
         bw = max(4, (w - 90) * value / top)
         out.append(f'<rect x="{_fmt(x)}" y="{ry + 20}" '
                    f'width="{bw:.1f}" height="7" rx="3.5" '
                    f'fill="{ACCENTS[(i + color_offset) % len(ACCENTS)]}"/>')
-        out.append(_text(x + w, ry + 15, f"{value:,}", 15, MUTED,
+        out.append(_text(x + w, ry + 15, f"{value:,}", 15, muted,
                          anchor="end", max_width=68))
     return out
 
 
-def render_svg(title, stats, note=None):
+def _wrap_note(note, max_width, size):
+    """Wrap the caveat note into at most three footer lines at a
+    readable size. Squeezing every caveat onto the subtitle
+    line shrank it to 9pt exactly when the caveats mattered;
+    the full text always remains in <desc> and on stderr."""
+    segments = [seg.strip() for seg in note.split("; ")
+                if seg.strip()]
+    lines, current = [], ""
+    for seg in segments:
+        candidate = f"{current}; {seg}" if current else seg
+        if _est_em(candidate) * size <= max_width:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+            current = ""
+        # A single segment wider than a line wraps by words.
+        while _est_em(seg) * size > max_width and " " in seg:
+            words, take = seg.split(" "), []
+            while words and _est_em(
+                    " ".join(take + [words[0]])) * size \
+                    <= max_width:
+                take.append(words.pop(0))
+            if not take:
+                break
+            lines.append(" ".join(take))
+            seg = " ".join(words)
+        current = seg
+    if current:
+        lines.append(current)
+    if len(lines) > 3:
+        lines = lines[:3]
+        lines[2] = _truncate(lines[2], 150).rstrip("…") + "…"
+    return lines
+
+
+_THEMES = {
+    "dark": {"bg": BG, "panel": PANEL, "ink": INK,
+             "muted": MUTED},
+    "light": {"bg": "#faf6ef", "panel": "#ffffff",
+              "ink": "#2b2118", "muted": "#6f6152"},
+}
+
+
+def render_svg(title, stats, note=None, theme="dark"):
     if not stats.get("total"):
         raise ValueError("cannot render a poster with no commits")
+    pal = _THEMES.get(theme, _THEMES["dark"])
+    bg, panel = pal["bg"], pal["panel"]
+    ink, muted = pal["ink"], pal["muted"]
     label, buckets = stats["rhythm"]
+    caveat = (f" Caveats: {_esc(note, 600)}." if note else "")
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" '
-        f'height="{H}" viewBox="0 0 {W} {H}" role="img">',
-        f'<title>{_esc(title, 200)} — git history poster</title>',
-        f'<desc>Git history poster for {_esc(title, 200)}: '
+        f'height="{H}" viewBox="0 0 {W} {H}" role="img" '
+        f'aria-labelledby="poster-title poster-desc">',
+        f'<title id="poster-title">{_esc(title, 200)} — git '
+        f'history poster</title>',
+        f'<desc id="poster-desc">Git history poster for '
+        f'{_esc(title, 200)}: '
         f'{stats["total"]:,} '
         f'{"commit" if stats["total"] == 1 else "commits"} by '
         f'{stats.get("author_count", len(stats["authors"])):,} '
         f'{"author" if stats.get("author_count", 0) == 1 else "authors"}, '
         f'{stats["first"].isoformat()} to '
-        f'{stats["last"].isoformat()} (author dates, UTC).</desc>',
+        f'{stats["last"].isoformat()} (author dates, UTC).'
+        f'{caveat}</desc>',
         f'<clipPath id="poster-clip"><rect width="{W}" '
         f'height="{H}"/></clipPath>',
         f'<g clip-path="url(#poster-clip)">',
-        f'<rect width="{W}" height="{H}" fill="{BG}"/>',
+        f'<rect width="{W}" height="{H}" fill="{bg}"/>',
         f'<rect x="0" y="0" width="{W}" height="8" '
         f'fill="{ACCENTS[0]}"/>',
-        _text(56, 78, title, 44, weight="bold", limit=44,
+        _text(56, 72, title, 44, ink, weight="bold", limit=44,
               max_width=W - 112),
-        _text(56, 112,
+        _text(56, 104,
               f"{stats['first'].isoformat()} → "
               f"{stats['last'].isoformat()}"
-              f"   ·   painted by RepoFresco"
-              + (f"   ·   {note}" if note else ""), 17, MUTED,
+              f"   ·   painted by RepoFresco", 17, muted,
               max_width=W - 112),
     ]
     cards = [
@@ -1434,9 +1915,9 @@ def render_svg(title, stats, note=None):
     cw = (W - 112 - 4 * 16) / 5
     for i, (k, v) in enumerate(cards):
         x = 56 + i * (cw + 16)
-        parts.append(f'<rect x="{x:.0f}" y="136" width="{cw:.0f}" '
-                     f'height="84" rx="12" fill="{PANEL}"/>')
-        parts.append(_text(x + 18, 166, k, 12, MUTED,
+        parts.append(f'<rect x="{x:.0f}" y="124" width="{cw:.0f}" '
+                     f'height="84" rx="12" fill="{panel}"/>')
+        parts.append(_text(x + 18, 154, k, 12, muted,
                            spacing="1.5"))
         # Shrink to fit instead of truncating: a truncated LINES
         # value ("+20,987,654,130 /…") silently hides the deleted
@@ -1444,17 +1925,18 @@ def render_svg(title, stats, note=None):
         vsize = 25
         if _est_em(v) * vsize > cw - 36:
             vsize = max(13, int((cw - 36) / _est_em(v)))
-        parts.append(_text(x + 18, 200, v, vsize, weight="bold",
+        parts.append(_text(x + 18, 188, v, vsize, ink,
+                           weight="bold",
                            limit=48, max_width=cw - 36))
 
     # Rhythm chart (left, wide)
-    px, py, pw, ph = 56, 248, 660, 250
+    px, py, pw, ph = 56, 224, 660, 250
     parts.append(f'<rect x="{px}" y="{py}" width="{pw}" '
-                 f'height="{ph}" rx="12" fill="{PANEL}"/>')
-    parts.append(_text(px + 22, py + 34, "RHYTHM", 12, MUTED,
+                 f'height="{ph}" rx="12" fill="{panel}"/>')
+    parts.append(_text(px + 22, py + 34, "RHYTHM", 12, muted,
                        spacing="1.5"))
     parts.append(_text(px + pw - 22, py + 34,
-                       label + " (bucket start)", 13, MUTED,
+                       label + " (bucket start)", 13, muted,
                        anchor="end"))
     peak = max((c for _, c in buckets), default=0) or 1
     chart_w, chart_h = pw - 44, ph - 96
@@ -1471,55 +1953,63 @@ def render_svg(title, stats, note=None):
                      f'<title>{day.isoformat()}: {count}</title>'
                      f'</rect>')
     parts.append(_text(px + 22, base + 24,
-                       buckets[0][0].isoformat(), 12, MUTED))
+                       buckets[0][0].isoformat(), 12, muted))
     if len(buckets) > 1:
         parts.append(_text(px + pw - 22, base + 24,
-                           buckets[-1][0].isoformat(), 12, MUTED,
+                           buckets[-1][0].isoformat(), 12, muted,
                            anchor="end"))
     parts.append(_text(px + 118, py + 34, f"peak {peak}", 13,
-                       MUTED))
+                       muted))
 
     # Authors + hotspots (right column)
     rx, rw = 740, 404
     parts.append(f'<rect x="{rx}" y="{py}" width="{rw}" '
-                 f'height="{ph}" rx="12" fill="{PANEL}"/>')
+                 f'height="{ph}" rx="12" fill="{panel}"/>')
     author_count = stats.get("author_count",
                              len(stats["authors"]))
     parts.append(_text(
         rx + 22, py + 34,
         "AUTHORS" if author_count <= 6
         else f"AUTHORS (top 6 of {author_count:,})",
-        12, MUTED, spacing="1.5"))
+        12, muted, spacing="1.5"))
     parts.extend(_bars(rx + 22, py + 46, rw - 44,
-                       stats["authors"][:6]))
+                       stats["authors"][:6],
+                       ink=ink, muted=muted))
 
-    hy = 522
+    hy = 490
     hotspot_count = stats.get("hotspot_count",
                               len(stats["hotspots"]))
     parts.append(_text(
         56, hy,
         "FILE HOTSPOTS" if hotspot_count <= 3
-        else f"FILE HOTSPOTS (top 3 of {hotspot_count:,} files)",
-        12, MUTED, spacing="1.5"))
+        else f"FILE HOTSPOTS (top 3 of {hotspot_count:,} "
+             f"files ever touched)",
+        12, muted, spacing="1.5"))
     hot = stats["hotspots"][:3]
     displays = _disambiguate(
-        [(p, _truncate_tail(_clean(p), 37)) for p, _ in hot])
+        [(p, _truncate_tail(_clean(p.split("\x00")[0]), 37))
+         for p, _ in hot])
     parts.append(_text(
         56, hy + 28,
         "   ·   ".join(f"{d} ({n})"
                        for d, (_, n) in zip(displays, hot))
         or "no files",
-        16, max_width=W - 112))
+        16, ink, max_width=W - 112))
     parts.append(_text(
-        56, hy + 62,
+        56, hy + 58,
         f"busiest day {stats['busiest_day'].isoformat()} "
         f"({stats['busiest_count']} "
         f"{'commit' if stats['busiest_count'] == 1 else 'commits'})"
         f"   ·   "
         f"earliest author date {stats['first'].isoformat()}"
         f"   ·   latest author date "
-        f"{stats['last'].isoformat()} (UTC)", 15, MUTED,
+        f"{stats['last'].isoformat()} (UTC)", 15, muted,
         max_width=W - 112))
+    if note:
+        for i, line in enumerate(
+                _wrap_note(_clean(note), W - 112, 13)):
+            parts.append(_text(56, hy + 84 + i * 20, line, 13,
+                               muted, max_width=W - 112))
     parts.append("</g>")
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
@@ -1548,7 +2038,7 @@ class _Parser(argparse.ArgumentParser):
                 else "--title"
             message += (f" (a value starting with '-' needs the "
                         f"{flag}=VALUE form, e.g. {flag}=-foo)")
-        super().error(message)
+        super().error(_sanitize_terminal(message))
 
 
 def _check_output(output, repo):
@@ -1698,10 +2188,17 @@ def _dirty_config_warnings(repo):
         pathspecs = [".mailmap", ".gitattributes",
                      ":(glob)**/.mailmap",
                      ":(glob)**/.gitattributes"]
-        tracked = _git_ok(top, "ls-files", "-s", "-z", "--",
-                          *pathspecs)
+        state, tracked = _git_query(top, "ls-files", "-s", "-z",
+                                    "--", *pathspecs)
+        unverified = state != "ok"
+        entries = [e for e in (tracked or "").split("\x00") if e]
+        if len(entries) > 40:
+            # Checking every file costs two git calls each;
+            # past the cap, say so instead of silently
+            # trusting the unchecked remainder.
+            unverified = True
         if tracked:
-            for entry in tracked.split("\x00")[:40]:
+            for entry in entries[:40]:
                 if "\t" not in entry:
                     continue
                 meta, path = entry.split("\t", 1)
@@ -1725,8 +2222,10 @@ def _dirty_config_warnings(repo):
                     path)
                 if current != head_blob:
                     dirty = True
-        untracked = _git_ok(top, "ls-files", "--others", "-z",
-                            "--", *pathspecs)
+        state, untracked = _git_query(
+            top, "ls-files", "--others", "-z", "--", *pathspecs)
+        if state != "ok":
+            unverified = True
         if untracked and any(
                 os.path.basename(path).casefold() in (
                     ".mailmap", ".gitattributes")
@@ -1734,9 +2233,13 @@ def _dirty_config_warnings(repo):
             dirty = True
         if dirty:
             warnings.append(
-                "uncommitted .mailmap/.gitattributes present; "
-                "author names and binary/text detection may "
-                "reflect the uncommitted versions")
+                "uncommitted .mailmap/.gitattributes may "
+                "affect names/binary detection")
+        elif unverified:
+            warnings.append(
+                "could not verify uncommitted "
+                ".mailmap/.gitattributes (too many or query "
+                "failed); names/binary detection may differ")
     for query in ("--absolute-git-dir", "--git-common-dir"):
         git_dir = _git_ok(repo, "rev-parse", query)
         if not git_dir:
@@ -1761,15 +2264,153 @@ def _dirty_config_warnings(repo):
     return warnings
 
 
+def _other_worktree_dirty(repo):
+    """True/False/None: uncommitted changes in a *different*
+    linked worktree. They are not on the poster either, and
+    checking only this worktree silently missed them."""
+    state, listing = _git_query(repo, "worktree", "list",
+                                "--porcelain", "-z")
+    if state != "ok":
+        return None
+    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    paths, current = [], {}
+    for field in listing.split("\x00") + [""]:
+        if field.startswith("worktree "):
+            if current:
+                paths.append(current)
+            current = {"path": field[9:]}
+        elif field == "bare":
+            current["bare"] = True
+        elif field.startswith("prunable"):
+            current["prunable"] = True
+        elif field == "" and current:
+            paths.append(current)
+            current = {}
+    checked = 0
+    unknown = False
+    for entry in paths:
+        path = entry.get("path", "")
+        if entry.get("bare") or entry.get("prunable") \
+                or not path:
+            continue
+        if top and os.path.realpath(path) == \
+                os.path.realpath(top):
+            continue
+        checked += 1
+        if checked > 8:
+            return None  # too many to verify: fail-closed
+        state, out = _git_query(
+            path, "status", "--porcelain", "-z",
+            "--untracked-files=normal")
+        if state == "huge":
+            return True
+        if state != "ok":
+            unknown = True
+        elif out:
+            return True
+    return None if unknown else False
+
+
+def _skip_worktree_present(repo):
+    """True/False/None: assume-unchanged / skip-worktree bits
+    hide uncommitted changes from `git status`. Scanned as a
+    stream with early exit so a huge index is never buffered."""
+    timeout = _query_timeout()
+    if timeout is None:
+        return None
+    try:
+        proc = subprocess.Popen(
+            _git_cmd(repo, "ls-files", "-v", "-z"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=_git_env())
+    except OSError:
+        return None
+    deadline = time.monotonic() + timeout
+    scanned = 0
+    carry = b""
+    try:
+        while True:
+            if time.monotonic() > deadline or \
+                    scanned > 64 * 1024 * 1024:
+                proc.kill()
+                proc.wait()
+                return None
+            chunk = proc.stdout.read1(65536) \
+                if hasattr(proc.stdout, "read1") \
+                else proc.stdout.read(65536)
+            if not chunk:
+                break
+            scanned += len(chunk)
+            parts = (carry + chunk).split(b"\x00")
+            carry = parts.pop()  # partial token: next chunk
+            for token in parts:
+                # "<tag> <path>": lowercase = assume-unchanged,
+                # S = skip-worktree (ls-files -v convention).
+                if len(token) > 2 and token[1:2] == b" " and \
+                        (97 <= token[0] <= 122
+                         or token[0:1] == b"S"):
+                    proc.kill()
+                    proc.wait()
+                    return True
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        proc.kill()
+        proc.wait()
+        return None
+    return False if proc.returncode == 0 else None
+
+
+def _notes_present(repo):
+    """True when git notes exist (they are not painted)."""
+    state, out = _git_query(repo, "for-each-ref",
+                            "--format=%(refname)",
+                            "refs/notes/")
+    if state != "ok":
+        return None
+    return bool(out)
+
+
+def _lfs_configured(repo):
+    """True when HEAD's .gitattributes route files through Git
+    LFS. LFS pointer files are small text blobs, so numstat
+    counts their ~3 pointer lines instead of treating the
+    file as binary — the poster must say so."""
+    state, listing = _git_query(
+        repo, "ls-tree", "-r", "--name-only", "-z", "HEAD",
+        "--", ".gitattributes", ":(glob)**/.gitattributes")
+    if state != "ok" or not listing:
+        return False
+    attrs = [path for path in listing.split("\x00")
+             if os.path.basename(path) == ".gitattributes"]
+    for path in attrs[:20]:
+        state, content = _git_query(
+            repo, "show", f"HEAD:{path}")
+        if state == "ok" and content and \
+                "filter=lfs" in content:
+            return True
+    return False
+
+
 def _sanitize_terminal(text):
     """Git stderr is untrusted text; strip ANSI escapes and
     control characters before printing it to the terminal."""
-    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", text)
+    text = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?", "",
+                  text)  # OSC (hyperlinks, title setting)
+    text = re.sub(r"\x1b[PX^_][^\x1b]*(?:\x1b\\)?", "", text)
+    text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"\x1b.", "", text)
+    text = _BIDI.sub("", text)
+    text = "".join(
+        ch for ch in text
+        if ch in "\u200c\u200d"
+        or unicodedata.category(ch) != "Cf")
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", text)
 
 
 def main(argv=None):
     _DEADLINE[0] = time.monotonic() + 180
+    _QUERY_CACHE.clear()
+    _CACHE_ON[0] = True
     # `repofresco -o - | head` must die quietly, not traceback.
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -1786,6 +2427,12 @@ def main(argv=None):
     ap.add_argument("--demo", action="store_true",
                     help="render synthetic sample data instead of "
                          "a repo")
+    ap.add_argument("--year", type=int, metavar="YYYY",
+                    help="only paint commits whose UTC author "
+                         "date falls in this year")
+    ap.add_argument("--theme", choices=["dark", "light"],
+                    default="dark",
+                    help="poster theme (default: dark)")
     ap.add_argument("--version", action="version",
                     version=f"repofresco {__version__}")
     args = ap.parse_args(argv)
@@ -1799,20 +2446,39 @@ def main(argv=None):
     if args.repo == "":
         ap.error("REPO must not be empty — omit it to use the "
                  "current directory, or pass a repository path")
+    if args.year is not None and not 1 <= args.year <= 9999:
+        ap.error("--year must be between 1 and 9999")
+    if args.title:
+        # Bound argv work: the poster shows at most 44 columns.
+        args.title = args.title[:1000]
     repo = args.repo or "."
     try:
         for warning in _check_output(
                 args.output, "." if args.demo else repo):
-            print(f"repofresco: warning: {warning}",
+            print("repofresco: warning: "
+                  + _sanitize_terminal(warning),
                   file=sys.stderr)
     except RepoFrescoError as exc:
-        print(f"repofresco: error: {exc}", file=sys.stderr)
+        print("repofresco: error: "
+              + _sanitize_terminal(str(exc)), file=sys.stderr)
         return 2
 
     notes = []
     try:
         if args.demo:
-            stats = compute_stats(demo_commits())
+            demo = demo_commits()
+            if args.year is not None:
+                demo = [c for c in demo
+                        if c["date"].year == args.year]
+                if not demo:
+                    raise RepoFrescoError(
+                        f"no demo commits in {args.year} "
+                        f"(demo data covers 2025)")
+                notes.append(f"year {args.year} only "
+                             f"(synthetic demo data)")
+            if args.year is None:
+                notes.append("synthetic demo data")
+            stats = compute_stats(demo)
             title = (args.title or "").strip()
             if not _clean(title).strip():
                 title = "demo-repository"
@@ -1821,14 +2487,26 @@ def main(argv=None):
                 if sys.stderr.isatty():
                     print(f"\rrepofresco: read {n:,} commits…",
                           end="", file=sys.stderr)
-            stats = read_stats(repo, progress=progress)
+            stats = read_stats(repo, progress=progress,
+                               year=args.year)
             if sys.stderr.isatty() and stats["total"] >= 50000:
                 print("\r" + " " * 40 + "\r", end="",
                       file=sys.stderr)
             title = (args.title or "").strip()
             if not _clean(title).strip():
                 title = repo_title(repo)
-            if is_shallow(repo):
+            if args.year is not None:
+                notes.append(
+                    f"year {args.year} only (UTC author dates)")
+            shallow = stats.get("shallow")
+            if shallow is None:
+                notes.append("could not verify shallow status; "
+                             "history may be truncated")
+                print("repofresco: warning: could not verify "
+                      "whether this is a shallow clone; the "
+                      "poster may cover truncated history",
+                      file=sys.stderr)
+            if shallow:
                 notes.append("shallow clone — history truncated")
                 print("repofresco: warning: shallow clone; the "
                       "poster only covers the fetched history "
@@ -1836,15 +2514,25 @@ def main(argv=None):
                       "counts (`git fetch --unshallow` for the "
                       "full story)", file=sys.stderr)
             outside = other_ref_commits(repo)
-            if outside:
+            if outside is None:
+                notes.append(
+                    "HEAD history only — could not verify "
+                    "other refs/worktrees")
+                print("repofresco: warning: could not verify "
+                      "commits on other branches/tags/remotes/"
+                      "worktrees/custom refs; the poster covers "
+                      "HEAD history only", file=sys.stderr)
+            elif outside:
                 noun = "commit" if outside == 1 else "commits"
                 notes.append(
                     f"HEAD history only — {outside:,} {noun} on "
-                    f"other branches/tags/remotes not included")
+                    f"other refs/worktrees not included")
+                verb = "is" if outside == 1 else "are"
                 print(f"repofresco: warning: {outside:,} "
-                      f"{noun} on other branches/tags/remotes "
-                      f"are not reachable from HEAD and are not "
-                      f"on the poster", file=sys.stderr)
+                      f"{noun} on other branches/tags/remotes/"
+                      f"worktrees/custom refs {verb} not "
+                      f"reachable from HEAD and not on the "
+                      f"poster", file=sys.stderr)
             if _git_ok(repo, "rev-parse", "--abbrev-ref",
                        "HEAD") == "HEAD":
                 notes.append("detached HEAD")
@@ -1853,12 +2541,39 @@ def main(argv=None):
                       file=sys.stderr)
             top = _git_ok(repo, "rev-parse", "--show-toplevel")
             if top:
-                dirty_out = _git_ok(
+                state, dirty_out = _git_query(
                     top, "status", "--porcelain", "-z",
                     "--untracked-files=normal")
-                if dirty_out:
-                    entries = [e for e in
-                               dirty_out.split("\x00") if e]
+                if state == "huge":
+                    # Over 4 MiB of porcelain output is itself
+                    # proof of uncommitted changes; it must
+                    # never read as a clean tree.
+                    notes.append(
+                        "uncommitted changes not included "
+                        "(too many to list)")
+                    print("repofresco: warning: very many "
+                          "uncommitted changes are not on the "
+                          "poster (HEAD history only)",
+                          file=sys.stderr)
+                elif state != "ok":
+                    notes.append(
+                        "could not verify uncommitted changes")
+                    print("repofresco: warning: could not "
+                          "verify uncommitted changes; the "
+                          "poster covers HEAD history only",
+                          file=sys.stderr)
+                elif dirty_out:
+                    tokens = [e for e in
+                              dirty_out.split("\x00") if e]
+                    entries, i = [], 0
+                    while i < len(tokens):
+                        entry = tokens[i]
+                        i += 1
+                        if len(entry) > 3 and \
+                                ("R" in entry[:2]
+                                 or "C" in entry[:2]):
+                            i += 1  # orig path token follows
+                        entries.append(entry)
                     out_rel = None
                     try:
                         out_rel = os.path.relpath(
@@ -1866,8 +2581,33 @@ def main(argv=None):
                             os.path.realpath(top))
                     except ValueError:
                         pass
+                    def is_output(entry):
+                        path = entry[3:]
+                        if not out_rel:
+                            return False
+                        # Untracked dirs report as "dir/": the
+                        # output inside one is still just us.
+                        return path == out_rel or \
+                            out_rel.startswith(
+                                path.rstrip("/") + "/")
                     entries = [e for e in entries
-                               if e[3:] != out_rel]
+                               if not is_output(e)]
+                    # A deinitialized submodule reports dirty
+                    # in the parent though nothing is
+                    # uncommitted; drop those entries.
+                    kept = []
+                    for entry in entries[:50]:
+                        path = entry[3:]
+                        stage = _git_ok(
+                            top, "ls-files", "-s", "--",
+                            f":(literal){path}")
+                        if stage and \
+                                stage.startswith("160000") and \
+                                not os.path.exists(os.path.join(
+                                    top, path, ".git")):
+                            continue
+                        kept.append(entry)
+                    entries = kept + entries[50:]
                     if entries:
                         notes.append(
                             "uncommitted changes not included")
@@ -1875,10 +2615,80 @@ def main(argv=None):
                               "uncommitted changes are not "
                               "on the poster (HEAD history "
                               "only)", file=sys.stderr)
-            if stash_present(repo):
+            other_dirty = _other_worktree_dirty(repo)
+            if other_dirty is None:
+                notes.append(
+                    "could not verify other worktrees' "
+                    "uncommitted changes")
+                print("repofresco: warning: could not verify "
+                      "uncommitted changes in other worktrees",
+                      file=sys.stderr)
+            elif other_dirty:
+                notes.append(
+                    "uncommitted changes in another worktree "
+                    "not included")
+                print("repofresco: warning: uncommitted "
+                      "changes in another worktree are not on "
+                      "the poster", file=sys.stderr)
+            skip = _skip_worktree_present(repo)
+            if skip:
+                notes.append(
+                    "assume-unchanged/skip-worktree files may "
+                    "hide uncommitted changes")
+                print("repofresco: warning: "
+                      "assume-unchanged/skip-worktree bits are "
+                      "set; uncommitted changes to those files "
+                      "are hidden from git status and not on "
+                      "the poster", file=sys.stderr)
+            if _notes_present(repo):
+                notes.append("git notes not included")
+                print("repofresco: warning: git notes exist "
+                      "and are not on the poster",
+                      file=sys.stderr)
+            stash = stash_present(repo)
+            if stash is None:
+                notes.append("could not verify stash")
+                print("repofresco: warning: could not verify "
+                      "whether a stash exists; the poster "
+                      "covers HEAD history only",
+                      file=sys.stderr)
+            elif stash:
                 notes.append("stash not included")
                 print("repofresco: warning: a stash exists and "
                       "is not on the poster (HEAD history only)",
+                      file=sys.stderr)
+            roots = root_commit_count(repo)
+            if roots is not None and roots > 1:
+                notes.append(f"{roots} root commits "
+                             f"(merged orphan histories)")
+                print(f"repofresco: warning: HEAD history has "
+                      f"{roots} root commits (merged orphan "
+                      f"histories)", file=sys.stderr)
+            if _lfs_configured(repo):
+                notes.append(
+                    "Git LFS files count as pointer text "
+                    "(~3 lines), not binary")
+                print("repofresco: warning: Git LFS is "
+                      "configured; LFS files count as pointer "
+                      "text (~3 lines) with hotspot touches, "
+                      "not as binary files", file=sys.stderr)
+            if stats.get("clamped_dates"):
+                n = stats["clamped_dates"]
+                noun = "date" if n == 1 else "dates"
+                notes.append(
+                    f"{n:,} author {noun} clamped to "
+                    f"0001–9999")
+                print(f"repofresco: warning: {n:,} author "
+                      f"{noun} outside 0001–9999 "
+                      f"{'was' if n == 1 else 'were'} clamped "
+                      f"for display", file=sys.stderr)
+            if stats.get("counts_capped"):
+                notes.append(
+                    "author/file counts capped at 200,000 "
+                    "distinct (lower bounds)")
+                print("repofresco: warning: distinct "
+                      "author/file counts hit the 200,000 cap; "
+                      "totals are lower bounds",
                       file=sys.stderr)
             for warning in _dirty_config_warnings(repo):
                 notes.append(warning)
@@ -1909,12 +2719,14 @@ def main(argv=None):
                                             or stats["deleted"]):
                 noun = "touch" if stats["binary_touches"] == 1 \
                     else "touches"
+                verb = "counts" if stats["binary_touches"] == 1 \
+                    else "count"
                 notes.append(
                     f"{stats['binary_touches']:,} binary file "
-                    f"{noun} count as hotspots with 0 lines")
+                    f"{noun} {verb} as hotspots with 0 lines")
                 print(f"repofresco: warning: "
                       f"{stats['binary_touches']:,} binary file "
-                      f"{noun} count as hotspots with 0 lines",
+                      f"{noun} {verb} as hotspots with 0 lines",
                       file=sys.stderr)
             if stats["binary_touches"] and not stats["added"] \
                     and not stats["deleted"]:
@@ -1932,7 +2744,8 @@ def main(argv=None):
                       "counted distinctly but shown with � on "
                       "the poster", file=sys.stderr)
     except RepoFrescoError as exc:
-        print(f"repofresco: error: {exc}", file=sys.stderr)
+        print("repofresco: error: "
+              + _sanitize_terminal(str(exc)), file=sys.stderr)
         return 2
 
     # Re-check right before writing: the output path may have
@@ -1940,10 +2753,12 @@ def main(argv=None):
     try:
         _check_output(args.output, "." if args.demo else repo)
     except RepoFrescoError as exc:
-        print(f"repofresco: error: {exc}", file=sys.stderr)
+        print("repofresco: error: "
+              + _sanitize_terminal(str(exc)), file=sys.stderr)
         return 2
     svg = render_svg(title, stats,
-                     note="; ".join(notes) or None)
+                     note="; ".join(notes) or None,
+                     theme=args.theme)
     if args.output == "-":
         try:
             buffer = getattr(sys.stdout, "buffer", None)
@@ -1983,11 +2798,12 @@ def main(argv=None):
                 raise
         except OSError as exc:
             why = _output_error(args.output, exc)
-            print(f"repofresco: error: cannot write "
-                  f"{args.output}: {why}", file=sys.stderr)
+            print("repofresco: error: cannot write "
+                  + _sanitize_terminal(args.output)
+                  + f": {why}", file=sys.stderr)
             return 2
         noun = "commit" if stats["total"] == 1 else "commits"
-        print(f"wrote {args.output} "
+        print(f"wrote {_sanitize_terminal(args.output)} "
               f"({stats['total']} {noun}, "
               f"{len(svg.encode())} bytes)")
     return 0

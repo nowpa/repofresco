@@ -14,9 +14,11 @@ git clone https://github.com/nowpa/repofresco.git
 cd repofresco
 python3 repofresco.py --demo -o poster.svg
 python3 repofresco.py ~/code/my-project -o my-project.svg
+python3 repofresco.py ~/code/my-project --year 2025 --theme light -o poster.svg
 ```
 
-完整文件（計數口徑、已知限制、競品比較、安全模型）以英文版
+`--year YYYY` 只畫 UTC 作者日期在該年的 commits（海報會標示）；
+`--theme light` 為淺色版。完整文件（計數口徑、已知限制、競品比較、安全模型）以英文版
 [README.md](README.md) 為準；本頁為摘要，如有出入以英文版為準。
 GitHub social preview 只接受 PNG/JPG/GIF，SVG 需先轉檔，方式見
 英文版說明。授權：MIT，見 [LICENSE](LICENSE)。

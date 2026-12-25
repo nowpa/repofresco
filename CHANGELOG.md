@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-Trust-boundary and counting-honesty hardening from five audit
-rounds. Numbers on some posters will differ from 0.1.1 — each
-change below says why.
+Trust-boundary and counting-honesty hardening from six audit
+rounds, plus `--year`/`--theme`. Numbers on some posters will
+differ from 0.1.1 — each change below says why. This will be
+**0.2.0** (features + counting/layout changes, pre-1.0 minor),
+not 0.1.2; see docs/release-ledger.md.
 
 - **Never fetches, never redirected.** `GIT_*` environment
   variables are scrubbed (a stray `GIT_DIR` silently painted a
@@ -88,7 +90,34 @@ change below says why.
   macOS + Python 3.13 in the CI matrix with strict demo
   byte-comparison.
 
-56 tests.
+- **Rounds 5–6 (A/B/C audits):** rename-target reuse is a
+  separate lineage generation (deleted-then-recreated and
+  renamed-away-then-reused names no longer merge; copies are
+  not followed); scope checks fail closed — custom refs
+  (`refs/pull/*`, `refs/backup/*`) are enumerated, and a
+  failed/oversized shallow/stash/dirty/other-refs query labels
+  the poster "could not verify" instead of reading as clean
+  (a >4 MiB status is proof of dirt, not cleanliness); caveats
+  moved from the 9pt-squeezed subtitle to a 13pt footer (up to
+  three lines) and into `<desc>` with `aria-labelledby`;
+  `--year YYYY` paints one UTC author year and `--theme light`
+  adds a light palette; Git LFS pointers, clamped author
+  dates, multiple roots, git notes, other-worktree dirt, and
+  assume-unchanged/skip-worktree hiding are labelled; a stash
+  ref pointing at HEAD no longer warns; gitlink↔file
+  typechanges count the file side's lines; aux git queries are
+  output-capped while streaming (no unbounded buffering),
+  diff-driver pinning is capped instead of blowing argv,
+  log-stream stdin is DEVNULL and stderr is capped, distinct
+  author/file counting caps at 200,000 with a lower-bound
+  label, terminal output strips OSC/bidi injection from
+  crafted paths, and the whole run shares one 180-second
+  budget (docs previously said 120). Docs/CI: competitor star
+  counts and promotion baseline recorded, demo GIF,
+  `action.yml`, Scorecard workflow, `security.txt` moved to
+  `.well-known/`, CITATION version/date.
+
+72 tests.
 
 ## 0.1.1 — 2026-12-25
 

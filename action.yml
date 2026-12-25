@@ -1,0 +1,33 @@
+name: RepoFresco poster
+description: Render a git history poster (SVG) for the checked-out repository
+inputs:
+  repo:
+    description: Path to the git repository
+    default: "."
+  output:
+    description: Output SVG path
+    default: repofresco.svg
+  title:
+    description: Poster title (default the repository name)
+    default: ""
+  year:
+    description: Only paint commits from this UTC author year
+    default: ""
+  theme:
+    description: dark or light
+    default: dark
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RF_REPO: ${{ inputs.repo }}
+        RF_OUTPUT: ${{ inputs.output }}
+        RF_TITLE: ${{ inputs.title }}
+        RF_YEAR: ${{ inputs.year }}
+        RF_THEME: ${{ inputs.theme }}
+      run: |
+        args=("$RF_REPO" -o "$RF_OUTPUT" --theme "$RF_THEME")
+        [ -n "$RF_TITLE" ] && args+=(--title "$RF_TITLE")
+        [ -n "$RF_YEAR" ] && args+=(--year "$RF_YEAR")
+        python3 "$GITHUB_ACTION_PATH/repofresco.py" "${args[@]}"

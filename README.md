@@ -10,6 +10,9 @@ project's rhythm, its authors, its file hotspots, and its busiest day.
 Reproduce it byte-for-byte with
 `python3 repofresco.py --demo -o examples/demo.svg`.*
 
+![Animated demo: the synthetic poster in the dark theme fading
+to the light theme](examples/demo.gif)
+
 [![CI](https://github.com/nowpa/repofresco/actions/workflows/ci.yml/badge.svg)](https://github.com/nowpa/repofresco/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nowpa/repofresco)](https://github.com/nowpa/repofresco/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -64,6 +67,21 @@ install -m 755 repofresco.py ~/.local/bin/repofresco
 repofresco ~/code/my-project -o my-project.svg
 ```
 
+### In GitHub Actions
+
+The tree carries a composite `action.yml`, usable by git ref
+until a Marketplace listing is decided:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0  # full history, or the poster is shallow
+- uses: nowpa/repofresco@main
+  with:
+    output: poster.svg
+    theme: light
+```
+
 ### Release zip, checksum, attestation
 
 Each [release](https://github.com/nowpa/repofresco/releases) ships a
@@ -83,6 +101,7 @@ python3 repofresco-X.Y.Z/repofresco.py --demo -o poster.svg
 
 ```bash
 python3 repofresco.py [REPO] [-o OUTPUT] [--title NAME] [--demo]
+                       [--year YYYY] [--theme dark|light]
 python3 repofresco.py --version
 ```
 
@@ -92,6 +111,8 @@ python3 repofresco.py --version
 | `-o, --output` | Output SVG path (default `repofresco.svg`; `-` for stdout) |
 | `--title` | Poster title (default: the repository's name — also from a subdirectory, a linked worktree, the `.git` directory, or a bare clone) |
 | `--demo` | Render deterministic synthetic data instead of a repo (takes no `REPO` argument) |
+| `--year YYYY` | Only paint commits whose UTC author date falls in that year (evil-merge extras follow their merge commit); the poster is labelled "year YYYY only" |
+| `--theme` | `dark` (default) or `light` poster palette |
 | `--version` | Print the version and exit |
 
 A value starting with `-` needs the `=` form: `--title=-foo`,
@@ -104,8 +125,8 @@ non-repository, a repository with no commits yet, an unborn HEAD, a
 deinitialized submodule, a partial clone with missing objects, a
 repository git refuses (dubious ownership), an unwritable or
 non-regular output path, `--demo` combined with a `REPO`, an unknown
-flag, a missing `git` binary, or a history that takes over 120
-seconds to read.
+flag, a missing `git` binary, or a history that takes over 180
+seconds to read (one budget for the whole run).
 
 ## What's on the poster
 
@@ -127,11 +148,18 @@ seconds to read.
 
 - **Scope:** commits reachable from HEAD only. Commits that exist
   only on other branches, tags, remote-tracking branches, other
-  worktrees' HEADs, or the stash are not painted; RepoFresco
-  warns and labels the poster when it finds any. Notes, reflog
-  entries, and `refs/pull/*` are not counted. Replace refs and
-  grafts are ignored — the raw objects are painted, not the
-  replaced view.
+  worktrees' HEADs, custom refs (`refs/pull/*`, `refs/backup/*`,
+  …), or the stash are not painted; RepoFresco warns and labels
+  the poster when it finds any — and when the check itself fails
+  or its answer is too large to trust, it labels the poster
+  "could not verify" instead of silently claiming completeness
+  (the same fail-closed rule covers shallow status, the stash,
+  and uncommitted changes, including in other worktrees and
+  behind assume-unchanged/skip-worktree bits). Git notes and
+  reflog entries are not painted (notes are labelled when
+  present). Replace refs and grafts are ignored — the raw
+  objects are painted, not the replaced view. Multiple root
+  commits (merged orphan histories) are labelled.
 - **Dates** are author dates (not committer dates), bucketed by
   UTC calendar day, so earliest/latest/active-days/streak/rhythm
   can differ by a day from the author's local date. Busiest-day
@@ -147,14 +175,28 @@ seconds to read.
   (per HEAD's `.gitattributes`) and gitlinks count as hotspot
   touches with 0 lines. A clean merge adds no lines on top of the
   branch commits; an "evil merge" (extra edits in the resolution)
-  counts its combined-diff lines and files. Generated, vendored,
+  counts its combined-diff lines and files. A gitlink↔file
+  typechange counts the file side's lines; a pure submodule
+  pointer bump counts as a hotspot touch with 0 lines. Git LFS
+  pointer files are small text blobs, so they count as ~3
+  pointer lines (labelled when LFS is configured), not as
+  binary. Generated, vendored,
   and lock files are counted like any other file — nothing is
   excluded by `.gitattributes` linguist markers. A mode-only
   change still counts as touching the file.
 - **Hotspots** count each file at most once per commit. Renames
   are followed to the final name, so a rename chain is one
-  hotspot; copies are not followed (the source keeps its own
-  history, and the copy's lines count as added). Paths are
+  hotspot; a name later reused by an unrelated file (deleted
+  then recreated, or reused as another rename's target) is a
+  separate generation, hash-disambiguated on the poster.
+  Rename detection is git's at a 50% similarity threshold
+  (`diff.renameLimit=1000`): a rename edited below 50%
+  similarity counts as a delete plus an add (two hotspots),
+  and with over ~1,000 rename candidates in one commit git
+  may only detect exact renames. Copies are not followed (the
+  source keeps its own history, and the copy's lines count as
+  added). The denominator is files *ever touched*, including
+  deleted ones. Paths are
   counted exactly as stored, so NFC and NFD spellings of a path
   are two files. Top-6/top-3 ties at the cutoff keep the order
   first seen walking newest-first, so a tied entry just past the
@@ -166,8 +208,16 @@ seconds to read.
 
 ## How it compares
 
-Checked 2026-12-25 against the projects people usually reach for.
-This is a selection, not an exhaustive survey:
+Checked 2026-12-25 against the projects people usually reach for
+(GitHub stars that day: github-readme-stats 79,843; metrics
+17,566; Gource 13,255; git-stats 6,595; gitinspector 2,525;
+GitHub Stats Extended 1,900; RepoFresco 0 — see
+[docs/release-ledger.md](docs/release-ledger.md) for the
+promotion baseline). This is a selection, not an exhaustive
+survey; [lowlighter/metrics](https://github.com/lowlighter/metrics)
+is the other big neighbour — a GitHub Action that renders
+profile/repository metric cards and infographics from the
+GitHub API, where RepoFresco is offline and local-only:
 
 | | RepoFresco | [Gource](https://github.com/acaudwell/Gource) | [gitinspector](https://github.com/ejwa/gitinspector) | [git-stats](https://github.com/IonicaBizau/git-stats) | [github-readme-stats](https://github.com/anuraghazra/github-readme-stats) |
 |---|---|---|---|---|---|
@@ -200,18 +250,25 @@ Honest list, not fine print:
 - Dates are author dates in UTC, as described above. A future
   author date (clock skew, crafted history) is painted as-is and
   warned about, not corrected.
-- One fixed dark theme and layout; there is no PNG export and no
-  theme option. Convert the SVG externally for PNG (see the
-  social-preview note at the top).
+- One fixed layout with a dark (default) or light theme
+  (`--theme light`); there is no PNG export. Convert the SVG
+  externally for PNG (see the social-preview note at the top).
+  A ready-made 1280×640 social preview is at
+  `examples/social-preview.png` for the repository Settings
+  upload (GitHub has no API for that upload), and
+  `examples/demo.gif` shows the dark/light demo posters.
 - Very large histories are streamed and aggregated, so memory
   grows with distinct authors/files/days, not with commit count;
-  `git log` still gets 120 seconds before giving up, with a
+  the whole run gets 180 seconds before giving up, with a
   progress counter on a terminal. Author/file labels longer than
-  256 characters are stored truncated with a hash suffix.
+  256 characters are stored truncated with a hash suffix, and
+  distinct author/file counting caps at 200,000 each (totals
+  then read as lower bounds, labelled on the poster).
 - Author dates outside the year range 0001–9999 (imported or
   crafted histories) are clamped to that range instead of
   dropping the commit, so the poster never claims a repository
-  with commits is empty.
+  with commits is empty; clamped dates are labelled, and they
+  can still set the earliest/latest/busiest-day figures.
 - A shallow clone only contains part of the history: RepoFresco
   warns on stderr and labels the poster "history truncated"
   (`git fetch --unshallow` first for a complete poster). A
@@ -240,7 +297,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 56 tests
+python3 -m unittest discover -s tests   # 72 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 
@@ -251,6 +308,9 @@ above shows.
 
 ## Community
 
+- [Documentation index](docs/release-ledger.md) — release
+  ledger, promotion baseline, and rules applicability
+- [Changelog](CHANGELOG.md) — what changed, per release
 - [Contributing](CONTRIBUTING.md) — tests, claims discipline,
   release process
 - [Support](SUPPORT.md) — where to ask questions and report bugs

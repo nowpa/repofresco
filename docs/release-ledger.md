@@ -1,0 +1,57 @@
+# Release ledger
+
+Maintainer bookkeeping, kept in the repo so the numbers behind
+promotion and release decisions are auditable.
+
+## Promotion baseline
+
+Recorded 2026-12-25, before the next release:
+
+| Metric | RepoFresco | Neighbours (stars, same day) |
+|---|---|---|
+| Stars / forks / watchers | 0 / 0 / 0 | github-readme-stats 79,843 · metrics 17,566 · Gource 13,255 · git-stats 6,595 · gitinspector 2,525 · GitHub Stats Extended 1,900 |
+
+North-star metric: posters embedded in other repositories'
+READMEs. Re-record at each release; do not promote on
+unrecorded numbers.
+
+## Version decision
+
+Next release is **0.2.0**, not 0.1.2: it adds user-facing
+features (`--year`, `--theme`), changes poster layout (caveat
+footer), and changes counting on some posters (rename
+generations, custom refs, fail-closed scope). Pre-1.0 semver:
+minor bump for features/behaviour changes, patch for fixes
+only. `__version__` on `main` reads `0.2.0.dev0` until the
+release day, when the bump touches five places together:
+`repofresco.py`, `CHANGELOG.md` heading/date, README test
+count + single-file curl pin, the bug-report form placeholder,
+and `CITATION.cff` version/date-released. Release date is the
+coordinator's call (one project per day across the queue);
+no tag is pushed before that date is assigned.
+
+## Rules applicability (156-rule ledger, summary)
+
+The full rule list lives with the maintainer; this is the
+per-project applicability record. Enterprise controls
+(SOC 2/ISO 27001, GDPR/CCPA, penetration testing, bug bounty,
+SLA/SLO, on-call, DR, multi-region, vendor risk, procurement,
+background checks, data residency, HSM key rotation, audit-log
+retention, insurance) are **not enabled**: no hosted service,
+no paid or enterprise customers, no user data leaves the
+machine (the tool is offline). Revisit if that changes.
+Hosted-service rules (status page, incident severity,
+telemetry opt-in, analytics privacy, API quotas, network
+backoff) are N/A for the same reason. Everything that applies
+to a public single-file CLI — name/trademark checks, license
+scan, secret scanning, pinned CI actions, SBOM/provenance via
+release attestation, reproducible zip + SHA-256, exit-code
+contract (0/2), deterministic output, atomic writes, path
+safety, accessibility statement, `security.txt`, CITATION,
+social preview, zh-TW summary, examples in CI — is either in
+the tree or recorded as a dated queue item in the changelog.
+Deferred with reasons: PyPI/Homebrew/Docker packaging and a
+published GitHub Action (account/commercial decisions for the
+maintainer; `action.yml` in the tree is usable via a git ref
+in the meantime), Discussions/Sponsor (enable when there are
+users), fuzz/mutation/coverage gates (post-release hardening).
