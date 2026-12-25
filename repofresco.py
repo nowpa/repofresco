@@ -624,8 +624,8 @@ def other_ref_commits(repo):
     git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
     for name in ("FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD",
                  "CHERRY_PICK_HEAD", "REVERT_HEAD",
-                 "REBASE_HEAD", "BISECT_HEAD", "AUTO_MERGE",
-                 "MERGE_AUTOSTASH"):
+                 "REBASE_HEAD", "BISECT_HEAD",
+                 "BISECT_EXPECTED_REV", "MERGE_AUTOSTASH"):
         state, sha = _git_query(
             repo, "rev-parse", "--verify", "-q",
             f"{name}^{{commit}}")
@@ -633,6 +633,31 @@ def other_ref_commits(repo):
             tips.append(sha)
         elif git_dir and os.path.exists(
                 os.path.join(git_dir, name)):
+            return None
+        # FETCH_HEAD/MERGE_HEAD can list several OIDs (multi-
+        # branch fetch, octopus merge); rev-parse yields only
+        # the first, so read every line's OID too.
+        if git_dir and name in ("FETCH_HEAD", "MERGE_HEAD"):
+            try:
+                with open(os.path.join(git_dir, name),
+                          "rb") as fh:
+                    raw = fh.read(1024 * 1024)
+            except OSError:
+                continue
+            for line in raw.decode("utf-8", "replace") \
+                    .splitlines():
+                oid = line.split()[0] if line.split() else ""
+                if re.fullmatch(r"[0-9a-f]{40,64}", oid):
+                    tips.append(oid)
+    # AUTO_MERGE legitimately holds a tree during a conflicted
+    # merge (MERGE_HEAD covers the commit); only a corrupt
+    # AUTO_MERGE is unknown.
+    if git_dir and os.path.exists(
+            os.path.join(git_dir, "AUTO_MERGE")):
+        state, _sha = _git_query(
+            repo, "rev-parse", "--verify", "-q",
+            "AUTO_MERGE^{tree}")
+        if state != "ok":
             return None
     tips = list(dict.fromkeys(tips))
     if len(tips) > 5000:
@@ -742,7 +767,10 @@ def _validate_repo(repo):
                 and not os.path.exists(os.path.join(repo, ".git")):
             stage = _git_ok(top, "ls-files", "-s", "--",
                             f":(literal){rel}")
-            if stage and stage.startswith("160000"):
+            if stage and any(
+                    line.startswith("160000 ") and
+                    line.split("\t", 1)[-1] == rel
+                    for line in stage.splitlines()):
                 raise RepoFrescoError(
                     f"{repo} is a submodule that is not "
                     f"initialized — run `git submodule update "
@@ -1242,7 +1270,7 @@ def read_stats(repo, progress=None, year=None):
                                  "alternates")):
             path = os.path.join(git_dir, rel)
             try:
-                mode = os.lstat(path).st_mode
+                mode = os.stat(path).st_mode
             except OSError:
                 continue
             if not stat_mod.S_ISREG(mode):
@@ -1954,13 +1982,15 @@ def _disambiguate(pairs):
                        if ch not in "\u200c\u200d")
     displays = [visual(d) for _, d in pairs]
     out = []
+    seen = {}
     for full, display in pairs:
         if displays.count(visual(display)) > 1 \
                 and full != display:
-            digest = hashlib.sha1(
-                full.encode("utf-8", "surrogateescape")
-            ).hexdigest()[:4]
-            display = f"{display}#{digest}"
+            # Ordinal suffix, not an email-derived hash: the
+            # poster must not become a guessing oracle.
+            seen[visual(display)] = \
+                seen.get(visual(display), 0) + 1
+            display = f"{display} #{seen[visual(display)]}"
         out.append(display)
     return out
 
@@ -2420,7 +2450,8 @@ def _dirty_config_warnings(repo):
                 if current != head_blob:
                     dirty = True
         state, untracked = _git_query(
-            top, "ls-files", "--others", "-z", "--", *pathspecs)
+            top, "ls-files", "--others", "--exclude-standard",
+            "-z", "--", *pathspecs)
         if state != "ok":
             unverified = True
         if untracked and any(
@@ -2755,11 +2786,13 @@ def _local_config_warnings(repo):
                 value.lower() not in ("none", ""):
             risky.append(key)
         elif key == "core.filemode" and os.name != "nt" and \
+                not sys.platform.startswith("darwin") and \
                 value.lower() in ("false", "no", "off", "0"):
             # fileMode=false is the Windows default, not a
             # hiding trick there.
             risky.append(key)
         elif key == "core.ignorecase" and os.name != "nt" and \
+                not sys.platform.startswith("darwin") and \
                 value.lower() in ("true", "yes", "on", "1"):
             risky.append(key)
     if risky:

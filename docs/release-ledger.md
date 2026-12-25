@@ -102,3 +102,5 @@ views, bus factor. Long-term / maintainer decision: SLSA L3,
 Scorecard allowlist (nowpa Settings decision), Marketplace
 listing, PNG export (zero-dependency conflict) — recorded,
 not stuffed into 0.2.0.
+
+Post-0.2.0 queue additions: --since/--until, --anonymize/mask/watermark (threat model first), north-star measurement.
