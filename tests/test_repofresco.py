@@ -10,46 +10,89 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import repofresco as rf
 
-SEP, REC = rf._SEP, rf._REC
+SEP = rf._SEP
 
 
-def record(sha, author, date, subject, numstat=""):
-    return REC + SEP.join([sha, author, date, subject]) + "\n" + numstat
+def record(sha, author, date, entries=()):
+    """One commit in `git log -z --numstat` NUL format. Entries are
+    "added\tdeleted\tpath" strings, or ("old", "new") rename pairs."""
+    out = SEP.join([sha, author, date]) + SEP
+    for i, e in enumerate(entries):
+        if isinstance(e, tuple):
+            out += ("\n" if i == 0 else "") + "0\t0\t" + SEP \
+                + e[0] + SEP + e[1] + SEP
+        else:
+            out += ("\n" if i == 0 else "") + e + SEP
+    return out + SEP
 
 
 class ParseLog(unittest.TestCase):
     def test_basic_and_binary_and_rename(self):
         text = (
-            record("a" * 40, "Ada", "2025-01-06", "init",
-                   "10\t2\tsrc/app.py\n-\t-\tlogo.png\n")
-            + record("b" * 40, "Ben", "2025-01-07", "rename | pipes",
-                     "1\t1\tsrc/{old.py => new.py}\n"))
+            record("a" * 40, "Ada", "2025-01-06",
+                   ["10\t2\tsrc/app.py", "-\t-\tlogo.png"])
+            + record("b" * 40, "Ben", "2025-01-07",
+                     [("src/old.py", "src/new.py")]))
         commits = rf.parse_log(text)
         self.assertEqual(len(commits), 2)
         self.assertEqual(commits[0]["added"], 10)
         self.assertEqual(commits[0]["files"], ["src/app.py", "logo.png"])
-        self.assertEqual(commits[1]["subject"], "rename | pipes")
         self.assertEqual(commits[1]["files"], ["src/new.py"])
 
-    def test_quoted_and_non_ascii_paths_unquoted(self):
-        # git C-quotes paths with tab/newline/quote and (without
-        # core.quotepath=false) octal-escapes non-ASCII bytes; the
-        # poster must show the real filename, not the escape soup.
-        text = record("d" * 40, "Ada", "2025-01-06", "x",
-                      '1\t0\t"tab\\tname.txt"\n'
-                      '1\t0\t"quote\\"name.txt"\n'
-                      '1\t0\t"\\346\\226\\207\\344\\273\\266.md"\n'
-                      '0\t0\t"old\\"a.txt" => "new\\"b.txt"\n'
-                      "1\t0\t\u8aaa\u660e\u6587\u4ef6.md\n")
-        files = rf.parse_log(text)[0]["files"]
-        self.assertEqual(files, ["tab\tname.txt", 'quote"name.txt',
-                                 "\u6587\u4ef6.md", 'new"b.txt',
-                                 "\u8aaa\u660e\u6587\u4ef6.md"])
+    def test_literal_arrow_and_brace_filenames_not_mangled(self):
+        # Must-fix: a new file literally named "a => b.txt" used to
+        # be hotspot-credited as "b.txt" (rename guessing), and
+        # "dir/{old => new}/f" as "dir/new/f". Under -z a rename is
+        # separate old/new tokens, so literals stay literal — and a
+        # real rename (must-stay-clean) still credits the new path.
+        text = record("d" * 40, "Ada", "2025-01-06",
+                      ["1\t0\ta => b.txt",
+                       "1\t0\tdir/{old => new}/f.txt",
+                       ("old name.txt", "new name.txt")])
+        self.assertEqual(rf.parse_log(text)[0]["files"],
+                         ["a => b.txt", "dir/{old => new}/f.txt",
+                          "new name.txt"])
+
+    def test_raw_special_and_non_ascii_paths(self):
+        # -z paths arrive raw: tab/newline/quote/CJK need no
+        # C-unquoting and must survive byte-for-byte.
+        text = record("d" * 40, "Ada", "2025-01-06",
+                      ["1\t0\ttab\tname.txt",
+                       "1\t0\tnew\nline.txt",
+                       '1\t0\tquote"name.txt',
+                       "1\t0\t\u8aaa\u660e\u6587\u4ef6.md"])
+        self.assertEqual(rf.parse_log(text)[0]["files"],
+                         ["tab\tname.txt", "new\nline.txt",
+                          'quote"name.txt', "\u8aaa\u660e\u6587\u4ef6.md"])
+
+    def test_separator_bytes_in_author_do_not_drop_commit(self):
+        # Must-fix: an author name containing \x1f (the old field
+        # separator) shifted every field and the commit vanished —
+        # a one-commit repo then falsely reported "no commits yet".
+        text = record("e" * 40, "Ad\x1fa", "2025-01-06",
+                      ["1\t0\tf.txt"])
+        commits = rf.parse_log(text)
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(commits[0]["files"], ["f.txt"])
+        svg = rf.render_svg("t", rf.compute_stats(commits))
+        ET.fromstring(svg)
+        self.assertIn("Ad a", svg)  # control shown as space
+
+    def test_out_of_range_years_clamped_not_dropped(self):
+        # Must-fix: year-10000 author dates were dropped (false
+        # "no commits yet"); must-stay-clean: a real leap day and
+        # ordinary dates parse exactly.
+        for raw, want in [("10000-01-01", "9999-01-01"),
+                          ("0000-06-15", "0001-06-15"),
+                          ("2024-02-29", "2024-02-29"),
+                          ("2025-01-06", "2025-01-06")]:
+            commits = rf.parse_log(record("f" * 40, "Ada", raw))
+            self.assertEqual(str(commits[0]["date"]), want, raw)
 
     def test_garbage_and_bad_dates_skipped(self):
-        text = "nonsense" + record("c" * 40, "Ada", "not-a-date", "x")
-        self.assertEqual(rf.parse_log(text), [])
         self.assertEqual(rf.parse_log(""), [])
+        self.assertEqual(
+            rf.parse_log(record("c" * 40, "Ada", "not-a-date")), [])
 
 
 class Stats(unittest.TestCase):
@@ -140,6 +183,41 @@ class Render(unittest.TestCase):
         self.assertLessEqual(rf._display_width(out), 34)
         self.assertTrue(out.endswith("\u2026"))
         self.assertEqual(rf._truncate("short", 34), "short")
+
+    def test_surrogate_and_bidi_title_do_not_crash_or_spoof(self):
+        # Must-fix: a non-UTF-8 --title (lone surrogate via argv)
+        # crashed the write with a traceback; a bidi override in a
+        # title/author reordered the rendered text. Must-stay-clean:
+        # ZWJ emoji sequences survive untouched.
+        svg = rf.render_svg("bad\udcfftitle \u202egnp \U0001f468\u200d\U0001f469",
+                            rf.compute_stats(rf.demo_commits()))
+        ET.fromstring(svg)
+        svg.encode("utf-8")  # must not raise
+        self.assertNotIn("\u202e", svg)
+        self.assertIn("\u200d", svg)
+        self.assertIn("\ufffd", svg)
+
+    def test_wide_title_squeezed_short_title_untouched(self):
+        stats = rf.compute_stats(rf.demo_commits())
+        self.assertIn("textLength", rf.render_svg("W" * 44, stats))
+        self.assertNotIn("textLength",
+                         rf.render_svg("demo-repository", stats))
+
+    def test_lines_card_never_truncates_digits(self):
+        # Must-fix: "+20,987,654,130 /…" hid the deleted count.
+        commits = rf.demo_commits()
+        for c in commits:
+            c["added"], c["deleted"] = 123456789, 987654321
+        svg = rf.render_svg("t", rf.compute_stats(commits))
+        self.assertIn("20,987,654,130", svg)
+        self.assertIn("167,901,234,570", svg)
+        self.assertNotIn("/\u2026", svg)
+
+    def test_combining_and_joiner_width(self):
+        self.assertEqual(rf._display_width("e\u0301" * 20), 20)
+        fam = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+        self.assertLessEqual(rf._display_width(rf._truncate(fam * 10, 34)), 34)
+        self.assertNotIn("\u200d\u2026", rf._truncate(fam * 10, 34))
 
     def test_demo_is_deterministic(self):
         a = rf.render_svg("demo", rf.compute_stats(rf.demo_commits()))
@@ -369,6 +447,30 @@ class Cli(unittest.TestCase):
                 svg = fh.read()
             self.assertIn("New Name", svg)
             self.assertNotIn("Old Name", svg)
+
+    def test_hostile_names_end_to_end(self):
+        # Literal-arrow filename, separator bytes in author and
+        # subject: the poster must show the real file and author.
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ad\x1fa",
+                       GIT_AUTHOR_EMAIL="a@example.com",
+                       GIT_COMMITTER_NAME="Ad\x1fa",
+                       GIT_COMMITTER_EMAIL="a@example.com")
+            subprocess.run(["git", "init", "-q", td], check=True, env=env)
+            with open(os.path.join(td, "a => b.txt"), "w") as fh:
+                fh.write("hi\n")
+            subprocess.run(["git", "-C", td, "add", "."], check=True,
+                           env=env)
+            subprocess.run(["git", "-C", td, "commit", "-qm",
+                            "hi\x1ethere"], check=True, env=env)
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(td, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                svg = fh.read()
+            ET.fromstring(svg)
+            self.assertIn("a =&gt; b.txt", svg)
+            self.assertIn("Ad a", svg)
 
     def test_dubious_ownership_is_not_called_not_a_repo(self):
         # git refuses repos owned by another user; the error must

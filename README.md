@@ -99,6 +99,10 @@ Honest list, not fine print:
   are on the roadmap.
 - Very large histories are read in full; `git log` is given 120
   seconds before giving up.
+- Author dates outside the year range 0001–9999 (imported or
+  crafted histories) are clamped to that range instead of
+  dropping the commit, so the poster never claims a repository
+  with commits is empty.
 - A shallow clone only contains part of the history: RepoFresco
   warns on stderr and labels the poster "history truncated" rather
   than presenting it as the whole story (`git fetch --unshallow`
@@ -109,7 +113,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 25 tests
+python3 -m unittest discover -s tests   # 33 tests
 ```
 
 ## License

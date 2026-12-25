@@ -18,7 +18,7 @@
 <text x="736.4000000000001" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">5d</text>
 <rect x="939" y="136" width="205" height="84" rx="12" fill="#221c17"/>
 <text x="957.2" y="166" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">LINES</text>
-<text x="957.2" y="200" font-size="25" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
+<text x="957.2" y="200" font-size="20" fill="#f3e9dc" font-weight="bold" text-anchor="start" font-family="'Segoe UI',Helvetica,Arial,sans-serif">+11,174 / −4,886</text>
 <rect x="56" y="248" width="660" height="250" rx="12" fill="#221c17"/>
 <text x="78" y="282" font-size="12" fill="#b8a893" font-weight="normal" text-anchor="start" letter-spacing="1.5" font-family="'Segoe UI',Helvetica,Arial,sans-serif">RHYTHM</text>
 <text x="694" y="282" font-size="13" fill="#b8a893" font-weight="normal" text-anchor="end" font-family="'Segoe UI',Helvetica,Arial,sans-serif">commits per week</text>

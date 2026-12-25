@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.1 — 2026-12-25
+
+Hostile-history hardening, found by probing the poster with
+crafted repositories:
+
+- History is now read with `git log -z` (NUL-separated fields and
+  raw paths) instead of control-character separators plus rename
+  guessing. A file literally named `a => b.txt` or
+  `dir/{old => new}/f` was hotspot-credited under a mangled name;
+  an author name containing `\x1f` dropped the commit entirely
+  (a one-commit repo then falsely reported "no commits yet");
+  a subject containing `\x1e` silently lost the commit's files.
+  Real renames still credit the new path, and tab/newline/quote/
+  CJK filenames survive byte-for-byte.
+- Author dates outside 0001–9999 are clamped instead of dropping
+  the commit; a year-10000-only repository no longer claims to
+  have no commits.
+- A non-UTF-8 `--title` (lone surrogate via argv) crashed with a
+  traceback; it now renders with the replacement character. Bidi
+  override characters in titles/authors are stripped so poster
+  text cannot be visually reordered (ZWJ emoji and ZWNJ names
+  are untouched), and combining marks no longer count double
+  when truncating labels.
+- The LINES card shrinks its font instead of truncating digits
+  (`+20,987,654,130 /…` hid the deleted count), and wide titles
+  or labels are squeezed to their panel instead of overflowing
+  the poster. Short labels render exactly as before.
+
+33 tests.
+
 ## 0.1.0 — 2026-12-25
 
 First public release.

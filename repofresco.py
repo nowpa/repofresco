@@ -22,102 +22,100 @@ import subprocess
 import sys
 import unicodedata
 
-__version__ = "0.1.0"
-
-# Unit/record separators keep parsing robust against subjects or paths
-# containing pipes, tabs, or newlines-in-quotes.
-_SEP = "\x1f"
-_REC = "\x1e"
+__version__ = "0.1.1"
 
 
 class RepoFrescoError(Exception):
     """User-facing failure (bad path, not a repo, empty history)."""
 
 
-
-_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9,
-              "v": 11, "\\": 92, '"': 34}
-
-
-def _unquote_path(path):
-    """Undo git's C-style quoting of paths containing special
-    characters ("tab\tname", "quote\"name", octal-escaped bytes).
-    Plain paths pass through unchanged."""
-    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
-        return path
-    body, out, i = path[1:-1], bytearray(), 0
-    while i < len(body):
-        ch = body[i]
-        if ch == "\\" and i + 1 < len(body):
-            nxt = body[i + 1]
-            if nxt in _C_ESCAPES:
-                out.append(_C_ESCAPES[nxt])
-                i += 2
-                continue
-            octal = body[i + 1:i + 4]
-            if len(octal) == 3 and all(c in "01234567" for c in octal):
-                out.append(int(octal, 8))
-                i += 4
-                continue
-        out.extend(ch.encode("utf-8", "replace"))
-        i += 1
-    return out.decode("utf-8", "replace")
-
-
-def _rename_target(path):
-    """Credit the new path for renames: "old => new",
-    '"old" => "new"', and "dir/{old => new}/f" forms."""
-    m = re.search(r"\{[^}]* => ([^}]*)\}", path)
-    if m:
-        path = path[:m.start()] + m.group(1) + path[m.end():]
-        return _unquote_path(path.replace("//", "/"))
-    if " => " in path:
-        return _unquote_path(path.split(" => ")[-1])
-    return _unquote_path(path)
+# NUL separates header fields and numstat entries (`git log -z`):
+# author names, subjects, and filenames can all contain the usual
+# control-character separators (\x1f/\x1e), tabs, and newlines, but
+# none of them can contain NUL. The subject is not read at all —
+# the poster never shows it, and reading it only added a way for a
+# crafted subject to corrupt parsing.
+_SEP = "\x00"
 
 
 # ---------------------------------------------------------------- data
 
-def parse_log(text):
-    """Parse `git log --numstat` output in our separator format.
-
-    Each commit record: hash, author, ISO date, subject, then numstat
-    lines (added<TAB>deleted<TAB>path; binary files show '-').
-    Returns a list of commit dicts, newest first (git's order).
-    """
-    commits = []
-    for record in text.split(_REC):
-        record = record.strip("\n")
-        if not record.strip():
-            continue
-        lines = record.split("\n")
-        header = lines[0].split(_SEP)
-        if len(header) < 4:
-            continue
-        sha, author, date_s, subject = header[0], header[1], header[2], _SEP.join(header[3:])
+def _parse_date(text):
+    """Author date as a `datetime.date`, clamped to the calendar
+    Python can represent: a year-10000 (or year-0000) author date
+    from an imported/crafted history must not silently drop the
+    commit — or, if it is the only one, make the tool claim the
+    repository has no commits."""
+    m = re.match(r"(-?\d+)-(\d{1,2})-(\d{1,2})", text.strip())
+    if not m:
+        return None
+    year = min(9999, max(1, int(m.group(1))))
+    month = min(12, max(1, int(m.group(2))))
+    day = min(31, max(1, int(m.group(3))))
+    while True:
         try:
-            date = datetime.date.fromisoformat(date_s.strip()[:10])
-        except ValueError:
+            return datetime.date(year, month, day)
+        except ValueError:  # e.g. Feb 30 in a crafted history
+            day -= 1
+
+
+def parse_log(text):
+    """Parse `git log -z --numstat` output in our NUL format.
+
+    Per commit: sha, author, ISO date (NUL-separated), then numstat
+    entries (added<TAB>deleted<TAB>path; binary files show '-'),
+    each NUL-terminated, then an empty token. A rename/copy entry
+    has an empty path and is followed by the old and new path as
+    separate tokens — so a file literally named "a => b.txt" or
+    "dir/{old => new}/f" is a hotspot under its real name, not
+    mangled into "b.txt" / "dir/new/f" by rename guessing.
+    Paths arrive raw (no C-quoting) under -z, so tab/newline/quote
+    and non-ASCII names need no unquoting. Returns commit dicts,
+    newest first (git's order)."""
+    tokens = text.split(_SEP)
+    commits = []
+    i, n = 0, len(tokens)
+    while i < n:
+        sha = tokens[i].strip()
+        i += 1
+        if not sha:
             continue
-        files = []
-        added = deleted = 0
-        for line in lines[1:]:
-            parts = line.split("\t")
+        if i + 1 >= n:
+            break
+        author, date_s = tokens[i], tokens[i + 1]
+        i += 2
+        date = _parse_date(date_s)
+        files, added, deleted = [], 0, 0
+        first_entry = True
+        while i < n and tokens[i] != "":
+            entry = tokens[i]
+            i += 1
+            if first_entry and entry.startswith("\n"):
+                entry = entry[1:]
+            first_entry = False
+            parts = entry.split("\t", 2)
             if len(parts) < 3:
                 continue
-            a, d, path = parts[0], parts[1], "\t".join(parts[2:])
-            path = _rename_target(path)
+            a, d, path = parts
+            if not path:  # rename/copy: old and new follow as tokens
+                if i + 1 >= n:
+                    break
+                path = tokens[i + 1]
+                i += 2
             if a.isdigit():
                 added += int(a)
             if d.isdigit():
                 deleted += int(d)
             if path:
                 files.append(path)
+        i += 1  # skip the empty commit-separator token
+        if date is None:
+            continue
         commits.append({
-            "sha": sha.strip(),
+            "sha": sha,
             "author": author.strip() or "(unknown)",
             "date": date,
-            "subject": subject.strip(),
+            "subject": "",
             "files": files,
             "added": added,
             "deleted": deleted,
@@ -155,11 +153,13 @@ def read_history(repo):
             f"repository directory that contains it")
     # %aN (not %an): respect .mailmap, so a renamed author is not
     # counted as two people on their own poster.
-    fmt = _REC + _SEP.join(["%H", "%aN", "%ad", "%s"])
-    # core.quotepath=false: without it git octal-escapes non-ASCII
-    # paths ("\346\226\207...") and the poster shows garbage.
+    fmt = "%x00".join(["%H", "%aN", "%ad"]) + "%x00"
+    # -z: numstat paths arrive raw and NUL-terminated (renames as
+    # separate old/new tokens), so no C-quoting to undo and no
+    # rename guessing. core.quotepath=false is belt-and-braces for
+    # any path git still chooses to quote.
     cmd = ["git", "-c", "core.quotepath=false", "-C", repo, "log",
-           "--numstat",
+           "--numstat", "-z",
            "--date=short", f"--pretty=format:{fmt}"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
@@ -342,9 +342,17 @@ ACCENTS = ["#e07a5f", "#e9c46a", "#81b29a", "#f2cc8f", "#bc6c25"]
 FONT = "font-family=\"'Segoe UI',Helvetica,Arial,sans-serif\""
 
 
+def _char_width(ch):
+    # Combining marks, variation selectors, and joiners add no
+    # width of their own: counting them double truncated accented
+    # and emoji-joined names far earlier than the panel required.
+    if unicodedata.combining(ch) or ch in "\u200c\u200d\ufe0e\ufe0f":
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
 def _display_width(text):
-    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
-               for ch in text)
+    return sum(_char_width(ch) for ch in text)
 
 
 def _truncate(text, limit):
@@ -354,29 +362,80 @@ def _truncate(text, limit):
         return text
     out, width = [], 0
     for ch in text:
-        w = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        w = _char_width(ch)
         if width + w > limit - 1:
             break
         out.append(ch)
         width += w
-    return "".join(out) + "…"
+    # Never leave a dangling joiner where the next glyph was cut.
+    return "".join(out).rstrip("\u200d") + "…"
+
+
+# Bidi overrides/isolates and BOM: valid XML, but they reorder the
+# rendered poster text (an author named "Ada<U+202E>gnp" displays
+# backwards) — a spoofing trick, not a name. ZWJ/ZWNJ stay: emoji
+# sequences and Persian/Arabic names need them.
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def _clean(text, limit=None):
+    # Control characters (from a filename, author, or --title) are
+    # invalid in XML 1.0 and would make the whole SVG unrenderable.
+    # Lone surrogates (a non-UTF-8 --title or directory name passed
+    # through argv) crash the UTF-8 write with a traceback; show
+    # the replacement character instead.
+    text = re.sub(r"[\ud800-\udfff]", "\ufffd", str(text))
+    text = _BIDI.sub("", text)
+    text = re.sub(r"[\x00-\x1f\x7f\ufffe\uffff]", " ", text)
+    if limit:
+        text = _truncate(text, limit)
+    return text
 
 
 def _esc(text, limit=None):
-    # Control characters (from a filename, author, or --title) are
-    # invalid in XML 1.0 and would make the whole SVG unrenderable.
-    text = re.sub(r"[\x00-\x1f\x7f\ufffe\uffff]", " ", str(text))
-    if limit:
-        text = _truncate(text, limit)
-    return html.escape(text, quote=True)
+    return html.escape(_clean(text, limit), quote=True)
+
+
+def _est_em(text):
+    """Rough rendered width in ems for the poster's font stack.
+    Display-width truncation alone cannot keep a title of wide
+    capitals ("W" is ~0.95em, not 0.55) or a long LINES value
+    inside its panel; this estimate decides when to squeeze."""
+    total = 0.0
+    for ch in text:
+        if _char_width(ch) == 0:
+            continue
+        if unicodedata.east_asian_width(ch) in "WF":
+            total += 1.0
+        elif ch in "WM":
+            total += 0.95
+        elif ch.isupper():
+            total += 0.72
+        elif ch.isdigit():
+            total += 0.60
+        elif ch == " ":
+            total += 0.30
+        elif ch in ".,:;|!'/":
+            total += 0.35
+        elif ch in "+-−":
+            total += 0.60
+        else:
+            total += 0.55
+    return total
 
 
 def _text(x, y, s, size, fill=INK, weight="normal", anchor="start",
-          spacing=None, limit=None):
+          spacing=None, limit=None, max_width=None):
+    plain = _clean(s, limit)
     extra = f' letter-spacing="{spacing}"' if spacing else ""
+    if max_width and _est_em(plain) * size > max_width:
+        # Squeeze only text that would overflow; short labels keep
+        # their natural spacing (and the demo poster stays stable).
+        extra += (f' textLength="{max_width:.0f}" '
+                  f'lengthAdjust="spacingAndGlyphs"')
     return (f'<text x="{x}" y="{y}" font-size="{size}" fill="{fill}" '
             f'font-weight="{weight}" text-anchor="{anchor}"{extra} '
-            f'{FONT}>{_esc(s, limit)}</text>')
+            f'{FONT}>{html.escape(plain, quote=True)}</text>')
 
 
 def _bars(x, y, w, rows, color_offset=0):
@@ -387,13 +446,14 @@ def _bars(x, y, w, rows, color_offset=0):
     top = max(v for _, v in rows) or 1
     for i, (label, value) in enumerate(rows):
         ry = y + i * 34
-        out.append(_text(x, ry + 15, label, 15, limit=34))
+        out.append(_text(x, ry + 15, label, 15, limit=34,
+                         max_width=w - 76))
         bw = max(4, (w - 90) * value / top)
         out.append(f'<rect x="{x}" y="{ry + 20}" width="{bw:.1f}" '
                    f'height="7" rx="3.5" '
                    f'fill="{ACCENTS[(i + color_offset) % len(ACCENTS)]}"/>')
         out.append(_text(x + w, ry + 15, f"{value:,}", 15, MUTED,
-                         anchor="end"))
+                         anchor="end", max_width=68))
     return out
 
 
@@ -405,11 +465,13 @@ def render_svg(title, stats, note=None):
         f'<title>{_esc(title, 44)} — git history poster</title>',
         f'<rect width="{W}" height="{H}" fill="{BG}"/>',
         f'<rect x="0" y="0" width="{W}" height="8" fill="{ACCENTS[0]}"/>',
-        _text(56, 78, title, 44, weight="bold", limit=44),
+        _text(56, 78, title, 44, weight="bold", limit=44,
+              max_width=W - 112),
         _text(56, 112,
               f"{stats['first'].isoformat()} → {stats['last'].isoformat()}"
               f"   ·   painted by RepoFresco"
-              + (f"   ·   {note}" if note else ""), 17, MUTED),
+              + (f"   ·   {note}" if note else ""), 17, MUTED,
+              max_width=W - 112),
     ]
     cards = [
         ("COMMITS", f"{stats['total']:,}"),
@@ -424,7 +486,14 @@ def render_svg(title, stats, note=None):
         parts.append(f'<rect x="{x:.0f}" y="136" width="{cw:.0f}" '
                      f'height="84" rx="12" fill="{PANEL}"/>')
         parts.append(_text(x + 18, 166, k, 12, MUTED, spacing="1.5"))
-        parts.append(_text(x + 18, 200, v, 25, weight="bold", limit=18))
+        # Shrink to fit instead of truncating: a truncated LINES
+        # value ("+20,987,654,130 /…") silently hides the deleted
+        # count of exactly the large repos that need the poster.
+        vsize = 25
+        if _est_em(v) * vsize > cw - 36:
+            vsize = max(13, int((cw - 36) / _est_em(v)))
+        parts.append(_text(x + 18, 200, v, vsize, weight="bold",
+                           limit=48, max_width=cw - 36))
 
     # Rhythm chart (left, wide)
     px, py, pw, ph = 56, 248, 660, 250
@@ -466,15 +535,16 @@ def render_svg(title, stats, note=None):
     parts.append(_text(56, hy, "FILE HOTSPOTS", 12, MUTED, spacing="1.5"))
     hot = stats["hotspots"][:3]
     parts.append(_text(56, hy + 28,
-                       "   ·   ".join(f"{_truncate(p, 37)} ({n})"
+                       "   ·   ".join(f"{_truncate(_clean(p), 37)} ({n})"
                                        for p, n in hot) or "no files",
-                       16))
+                       16, max_width=W - 112))
     parts.append(_text(
         56, hy + 62,
         f"busiest day {stats['busiest_day'].isoformat()} "
         f"({stats['busiest_count']} commits)   ·   "
         f"first commit {stats['first'].isoformat()}   ·   "
-        f"latest {stats['last'].isoformat()}", 15, MUTED))
+        f"latest {stats['last'].isoformat()}", 15, MUTED,
+        max_width=W - 112))
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 
