@@ -43,3 +43,12 @@
 - name: github-actions
   color: "000000"
   description: GitHub Actions
+- name: false-positive
+  color: 0e8a16
+  description: Valid input was incorrectly flagged
+- name: false-negative
+  color: d93f0b
+  description: A real problem was missed
+- name: conduct
+  color: e4e669
+  description: Code of conduct
