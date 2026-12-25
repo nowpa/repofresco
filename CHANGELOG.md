@@ -88,6 +88,17 @@ change below says why.
 
 56 tests.
 
+Deferred/N/A under the expanded release rules, with reasons:
+JSON schema (no JSON output), telemetry opt-in (no telemetry),
+network backoff (no network), dry-run/undo (single output file,
+atomic replace, overwrite warnings), config precedence/log
+levels (no config file; flags only), currency (no money),
+browser/mobile/print (static SVG), cache invalidation (no
+cache), concurrency lock (atomic replace; last writer wins),
+fuzz/mutation/coverage gates and backup-restore drill
+(post-release hardening queue), promotion baseline (recorded
+at release time, not in-repo).
+
 ## 0.1.1 — 2026-12-25
 
 Hostile-history hardening, found by probing the poster with
