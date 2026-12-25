@@ -137,20 +137,33 @@ def _git_cmd(repo, *args):
     return cmd + ["-C", repo, *args]
 
 
+_DEADLINE = [None]  # monotonic global deadline, set in main()
+
+
 def _git_ok(repo, *args):
     """Run a read-only git query; return stripped stdout or None.
 
     Decoded with surrogateescape so non-UTF-8 paths/names stay
     distinct instead of collapsing into the same U+FFFD string."""
+    timeout = 30
+    if _DEADLINE[0] is not None:
+        remaining = _DEADLINE[0] - time.monotonic()
+        if remaining <= 0:
+            return None
+        timeout = min(timeout, remaining)
     try:
         proc = subprocess.run(_git_cmd(repo, *args),
                               capture_output=True, text=True,
                               encoding="utf-8",
                               errors="surrogateescape",
-                              env=_git_env(), timeout=30)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+                              stdin=subprocess.DEVNULL,
+                              env=_git_env(), timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired,
+            OSError):
         return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    if proc.returncode != 0 or len(proc.stdout) > 4 * 1024 * 1024:
+        return None
+    return proc.stdout.strip()
 
 
 # ---------------------------------------------------------------- data
@@ -1731,6 +1744,7 @@ def _sanitize_terminal(text):
 
 
 def main(argv=None):
+    _DEADLINE[0] = time.monotonic() + 180
     # `repofresco -o - | head` must die quietly, not traceback.
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
