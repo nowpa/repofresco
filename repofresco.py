@@ -2487,7 +2487,7 @@ def _submodule_dirty(top, _depth=0):
     return None if unknown else False
 
 
-def _other_worktree_dirty(repo):
+def _other_worktree_dirty(repo, output=None):
     """True/False/None: uncommitted changes in a *different*
     linked worktree. They are not on the poster either, and
     checking only this worktree silently missed them."""
@@ -2528,7 +2528,26 @@ def _other_worktree_dirty(repo):
         if state != "ok":
             unknown = True
         elif out:
-            return True
+            entries = [e for e in out.split("\x00") if e]
+            if output:
+                out_rels = set()
+                for candidate in (
+                        os.path.realpath(output),
+                        os.path.abspath(output)):
+                    try:
+                        rel = os.path.relpath(
+                            candidate, os.path.realpath(path))
+                    except ValueError:
+                        continue
+                    out_rels.add(rel.replace(os.sep, "/"))
+                entries = [
+                    e for e in entries
+                    if not any(e[3:] == rel or
+                               rel.startswith(
+                                   e[3:].rstrip("/") + "/")
+                               for rel in out_rels)]
+            if entries:
+                return True
         skip = _skip_worktree_present(path)
         if skip:
             # Skip bits alone are not dirt (sparse checkout);
@@ -3041,7 +3060,8 @@ def main(argv=None):
                               "uncommitted changes are not "
                               "on the poster (HEAD history "
                               "only)", file=sys.stderr)
-            other_dirty = _other_worktree_dirty(repo)
+            other_dirty = _other_worktree_dirty(repo,
+                                                args.output)
             if other_dirty == "skip":
                 notes.append(
                     "assume-unchanged/skip-worktree bits in "

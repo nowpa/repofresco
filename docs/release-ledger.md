@@ -82,3 +82,10 @@ VS Code extension, Discussions, documentation site,
 Sponsor/FUNDING, web scanner/paid/enterprise SLA — account or
 commercial decisions for the maintainer. Other projects'
 queue items (CapOrClean SARIF etc.) live in their ledgers.
+
+CodeQL evidence: default setup (no workflow file in tree);
+exact-HEAD runs are visible via `gh run list` (e.g. run
+51822806261 success on 6a8559d, alerts 0). The README Action
+example pin is the sixth release-sync item: update it to the
+release tag's commit SHA in a follow-up commit; the release
+workflow guards that it is a full SHA.
