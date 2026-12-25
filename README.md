@@ -17,8 +17,10 @@ Reproduce it byte-for-byte with
 Zero dependencies: Python 3.9+ standard library plus the `git` binary
 you already have. No network, no telemetry. It reads a local
 repository with read-only git queries (`log`, `rev-parse`,
-`rev-list`, `ls-files`, `status`), never modifies the repository's
-history or working tree, and writes only the output file you name —
+`rev-list`, `ls-files`, `for-each-ref`, `worktree list`,
+`hash-object`), never modifies the repository's history or
+working tree, and writes only the output file you name (via a
+temporary file in the same directory, atomically replaced) —
 which it overwrites if it already exists (and warns first if that
 file is tracked by git or is a symlink; FIFO/device outputs are
 refused). A partial clone is never lazy-fetched: if objects are
@@ -233,7 +235,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 55 tests
+python3 -m unittest discover -s tests   # 56 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 

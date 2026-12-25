@@ -30,7 +30,9 @@ apply the file automatically).
 Bump `__version__` in `repofresco.py` (dropping the `.dev0` suffix),
 move the `## Unreleased` notes in `CHANGELOG.md` under the new
 version with its date, update the test count in `README.md` and
-`CHANGELOG.md`, regenerate `examples/demo.svg` if the demo changed,
+`CHANGELOG.md`, update the pinned release version in the README
+single-file `curl` example and the bug-report form placeholder,
+regenerate `examples/demo.svg` if the demo changed,
 run the full test suite, then push a matching `vX.Y.Z` tag. The release workflow re-runs the
 tests, verifies that the tag, `--version`, and changelog section
 agree, packages the zip and its SHA-256 checksum, attests the zip's
@@ -45,6 +47,10 @@ and your RepoFresco/Python/git versions (the bug form asks for all
 of these).
 Never attach a private repository's history; a synthetic repro is
 enough.
+
+AI-assisted contributions are welcome; disclose AI assistance in
+the pull request description and verify every claim with a test or
+runnable example, same as any other change.
 
 By submitting a contribution you agree to license it under the MIT
 License, the same license as this project (inbound = outbound).

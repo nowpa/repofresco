@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Trust-boundary and counting-honesty hardening from three audit
+Trust-boundary and counting-honesty hardening from four audit
 rounds. Numbers on some posters will differ from 0.1.1 — each
 change below says why.
 
@@ -61,6 +61,22 @@ change below says why.
   `textLength` so renderers that ignore it cannot overflow,
   `<desc>` for screen readers, no float-noise coordinates,
   correct singular/plural.
+- **Rounds 3–4:** grafts ignored like replace refs; evil-merge
+  rename lineage (AA+DD pairing, registered at the merge's
+  position in history so recreated files keep their touches) and
+  deleted-line semantics (`-+`/`+-` lines survive in the result
+  and do not count as deleted); rename-swap lineage; author
+  whitespace/invisible variants merge, invisible-only names show
+  as `(unknown)`; Hangul jamo grapheme clusters; output refused
+  inside any real `.git` directory (bare/separate/hardlink
+  included) with atomic temp-file replace; Windows cross-drive
+  paths no longer traceback; `color.*`, `log.diffMerges`,
+  `log.showRoot`, diff algorithm, trace2, commit-graph, and
+  submodule settings pinned; `--topo-order` for deterministic
+  rename lineage; dirty `.mailmap`/`.gitattributes` checked by
+  blob hash instead of `git status` (no clean-filter execution)
+  and labelled on the poster; git warnings surfaced, sanitized,
+  and capped.
 - **Docs/CI:** honest competitor table (github-readme-stats
   private data via self-hosting/token, its unmaintained status
   and successor, Gource/gitinspector/git-stats corrections),
@@ -70,7 +86,7 @@ change below says why.
   macOS + Python 3.13 in the CI matrix with strict demo
   byte-comparison.
 
-55 tests.
+56 tests.
 
 ## 0.1.1 — 2026-12-25
 
@@ -148,3 +164,4 @@ First public release.
   empty repositories.
 
 25 tests in the release.
+

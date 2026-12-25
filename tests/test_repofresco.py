@@ -1007,3 +1007,17 @@ class AuditRound3(unittest.TestCase):
         self.assertEqual(rf._display_width(syllable), 2)
         out = rf._truncate(syllable * 30, 21)
         self.assertEqual((len(out) - 1) % len(syllable), 0)
+
+
+class CrossDrive(unittest.TestCase):
+    def test_relpath_value_error_is_not_a_traceback(self):
+        # Windows: repo/output on different drives makes
+        # os.path.relpath raise ValueError.
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(
+                    rf.os.path, "relpath",
+                    side_effect=ValueError("different drive")):
+                rf._validate_repo(td)  # must not raise
+                warnings = rf._check_output(
+                    os.path.join(td, "p.svg"), td)
+            self.assertEqual(warnings, [])

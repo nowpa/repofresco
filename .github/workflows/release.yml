@@ -45,6 +45,14 @@ jobs:
           notes = (rest[:nxt.start()] if nxt else rest).strip()
           if not notes:
               sys.exit(f"CHANGELOG.md section for {version} is empty")
+          readme = pathlib.Path("README.md").read_text(encoding="utf-8")
+          if f"raw.githubusercontent.com/nowpa/repofresco/v{version}/" not in readme:
+              sys.exit("README single-file curl example is not pinned "
+                       f"to v{version}")
+          import unittest
+          count = unittest.TestLoader().discover("tests").countTestCases()
+          if f"# {count} tests" not in readme:
+              sys.exit(f"README test count does not match {count}")
           footer = f"""
 
           ## Install
