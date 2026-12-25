@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use RepoFresco, please cite it as below."
+title: "RepoFresco"
+abstract: "Turn a local git history into a shareable 1200x630 SVG poster. Zero dependencies, no network."
+authors:
+  - name: "nowpa"
+repository-code: "https://github.com/nowpa/repofresco"
+license: MIT

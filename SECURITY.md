@@ -15,6 +15,21 @@ names, filenames, timestamps) that crashes it, hangs it, or injects
 markup/script into the generated SVG is a security bug, not just a
 bug — posters get embedded in READMEs and web pages.
 
+## Threat model
+
+Trusted: the user's own global/system git configuration (including
+`safe.directory` exceptions), the `git` binary, and the Python
+interpreter. Untrusted: the repository being painted — its history,
+author names, filenames, timestamps, `.git/config`, attributes, and
+mailmap — and the caller's `GIT_*` environment. RepoFresco scrubs
+`GIT_*`, disables lazy fetching and grafts/replace refs, and pins
+the git settings that could run commands or change numbers; a
+crafted repository must not execute code, use the network, corrupt
+the poster, or silently change the numbers beyond the documented
+counting rules and warnings. The only file written is the named
+output (atomically replaced); no data is collected or uploaded, so
+there is nothing to delete beyond the poster itself.
+
 ## Reporting a vulnerability
 
 Please report privately through GitHub's private vulnerability

@@ -92,6 +92,14 @@ _GIT_CONFIG = [
     "trace2.eventTarget=",
     "trace2.perfTarget=",
     "trace2.normalTarget=",
+    "diff.submodule=short",
+    "core.hooksPath=/dev/null",
+    "core.alternateRefsCommand=",
+    "protocol.https.allow=never",
+    "protocol.http.allow=never",
+    "protocol.ssh.allow=never",
+    "protocol.git.allow=never",
+    "protocol.file.allow=never",
     # HEAD's committed .mailmap wins over a dirty worktree copy;
     # an extra mailmap.file from repo config is disabled.
     "mailmap.blob=HEAD:.mailmap",
@@ -102,7 +110,7 @@ _GIT_CONFIG = [
 
 def _git_env():
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_")}
+           if not k.upper().startswith("GIT_")}
     env.update({
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
@@ -302,11 +310,12 @@ def other_ref_commits(repo):
     reach. The poster paints HEAD's history; unmerged work must
     be labelled, not silently omitted."""
     heads = []
-    listing = _git_ok(repo, "worktree", "list", "--porcelain")
+    listing = _git_ok(repo, "worktree", "list", "--porcelain",
+                      "-z")
     if listing:
-        for line in listing.splitlines():
-            if line.startswith("HEAD "):
-                heads.append(line[5:].strip())
+        for field in listing.split("\x00"):
+            if field.startswith("HEAD "):
+                heads.append(field[5:].strip())
     out = _git_ok(repo, "rev-list", "--count", "--branches",
                   "--tags", "--remotes", *heads,
                   "--not", "HEAD")
@@ -439,7 +448,7 @@ def _log_command(repo):
     return _git_cmd(repo, "log", "--numstat", "-z", "--no-color",
                     "--no-diff-merges", "--topo-order",
                     "--no-ext-diff", "--no-textconv",
-                    "--find-renames",
+                    "--find-renames=50%",
                     f"--pretty=format:{fmt}")
 
 
@@ -521,8 +530,8 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
             proc.kill()
         proc.wait()
     errfile.seek(0)
-    stderr_text = errfile.read().decode("utf-8",
-                                         "surrogateescape")
+    stderr_text = errfile.read(65536).decode(
+        "utf-8", "surrogateescape")
     if proc.returncode != 0:
         raise _classify_log_failure(repo, stderr_text)
     if warnings is not None:
@@ -948,7 +957,7 @@ def compute_stats(commits, boundary_shas=frozenset(),
         for path in c["files"]:
             non_utf8 = non_utf8 or _has_surrogate(path)
             credited.add(_label_key(canonical(path)))
-        hotspots.update(credited)
+        hotspots.update(sorted(credited))
         # Register renames after crediting this commit: walking
         # newest-first, earlier commits under the old name then
         # resolve to the final name, so a rename chain
@@ -1231,8 +1240,12 @@ def _est_em(text):
             continue
         if unicodedata.east_asian_width(ch) in "WF":
             total += 1.0
-        elif ch in "WM":
-            total += 0.95
+        elif ch in "WM@":
+            total += 0.98
+        elif ch in "mw%":
+            total += 0.88
+        elif ch == "&":
+            total += 0.72
         elif ch.isupper():
             total += 0.72
         elif ch.isdigit():
@@ -1252,14 +1265,15 @@ def _text(x, y, s, size, fill=INK, weight="normal", anchor="start",
           spacing=None, limit=None, max_width=None):
     plain = _clean(s, limit)
     extra = f' letter-spacing="{spacing}"' if spacing else ""
-    if max_width and _est_em(plain) * size > max_width:
+    est = _est_em(plain) * (1.06 if weight == "bold" else 1.0)
+    if max_width and est * size > max_width:
         # Shrink the font first: every SVG renderer honours
         # font-size, while some ignore textLength and would let
         # the text overflow. textLength remains only as the last
         # resort below the minimum readable size. Short labels
         # keep their natural size (and the demo poster is stable).
-        size = max(9, int(max_width / max(_est_em(plain), 0.1)))
-        if _est_em(plain) * size > max_width:
+        size = max(9, int(max_width / max(est, 0.1)))
+        if est * size > max_width:
             extra += (f' textLength="{max_width:.0f}" '
                       f'lengthAdjust="spacingAndGlyphs"')
     return (f'<text x="{_fmt(x)}" y="{_fmt(y)}" font-size="{size}" '
@@ -1313,6 +1327,8 @@ def _bars(x, y, w, rows, color_offset=0):
 
 
 def render_svg(title, stats, note=None):
+    if not stats.get("total"):
+        raise ValueError("cannot render a poster with no commits")
     label, buckets = stats["rhythm"]
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" '
@@ -1325,6 +1341,9 @@ def render_svg(title, stats, note=None):
         f'{"author" if stats.get("author_count", 0) == 1 else "authors"}, '
         f'{stats["first"].isoformat()} to '
         f'{stats["last"].isoformat()} (author dates, UTC).</desc>',
+        f'<clipPath id="poster-clip"><rect width="{W}" '
+        f'height="{H}"/></clipPath>',
+        f'<g clip-path="url(#poster-clip)">',
         f'<rect width="{W}" height="{H}" fill="{BG}"/>',
         f'<rect x="0" y="0" width="{W}" height="8" '
         f'fill="{ACCENTS[0]}"/>',
@@ -1434,6 +1453,7 @@ def render_svg(title, stats, note=None):
         f"   ·   latest author date "
         f"{stats['last'].isoformat()} (UTC)", 15, MUTED,
         max_width=W - 112))
+    parts.append("</g>")
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 
@@ -1490,6 +1510,154 @@ def _check_output(output, repo):
     git_dirs = []
     if repo:
         for query in ("--absolute-git-dir", "--git-common-dir"):
+            path = _git_ok(repo, "rev-parse", query)
+            if path:
+                if not os.path.isabs(path):
+                    path = os.path.normpath(
+                        os.path.join(os.path.abspath(repo), path))
+                git_dirs.append(os.path.realpath(path))
+    out_real = os.path.realpath(output)
+    parts = out_real.split(os.sep)
+    for i, part in enumerate(parts):
+        if part.casefold() == ".git":
+            candidate = os.sep.join(parts[:i + 1])
+            if os.path.isfile(os.path.join(candidate, "HEAD")) \
+                    and os.path.isfile(os.path.join(
+                        candidate, "config")):
+                raise RepoFrescoError(
+                    f"output {output} is inside a .git "
+                    f"directory; writing there could corrupt "
+                    f"that repository")
+    for git_dir in git_dirs:
+        if out_real.casefold() == git_dir.casefold() or \
+                out_real.casefold().startswith(
+                    git_dir.casefold() + os.sep):
+            raise RepoFrescoError(
+                f"output {output} is inside the git directory "
+                f"{git_dir}; writing there could corrupt the "
+                f"repository — choose a path in the working tree")
+        if os.path.exists(output):
+            for name in ("config", "HEAD", "index",
+                         "packed-refs"):
+                target = os.path.join(git_dir, name)
+                try:
+                    if os.path.exists(target) and \
+                            os.path.samefile(output, target):
+                        raise RepoFrescoError(
+                            f"output {output} is the same file "
+                            f"as {target} (hardlink); writing "
+                            f"there could corrupt the repository")
+                except OSError:
+                    pass
+    if os.path.islink(output):
+        warnings.append(
+            f"output {output} is a symlink; writing through it "
+            f"to {os.path.realpath(output)}")
+    if repo:
+        top = _git_ok(repo, "rev-parse", "--show-toplevel")
+        if top:
+            try:
+                rel = os.path.relpath(os.path.abspath(output),
+                                      os.path.realpath(top))
+            except ValueError:
+                rel = ".."  # different Windows drive
+            if not rel.startswith("..") and _git_ok(
+                    top, "ls-files", "--error-unmatch", "--",
+                    f":(literal){rel}") is not None:
+                warnings.append(
+                    f"output {output} is tracked by git; it "
+                    f"will be overwritten")
+    return warnings
+
+
+def _output_error(output, exc):
+    """Plain-language write failure with the next step, based on
+    the actual errno and the path as written (not normalized)."""
+    import errno as errno_mod
+    if isinstance(exc, IsADirectoryError) or \
+            os.path.isdir(output):
+        if output.endswith(("/", os.sep)) and \
+                not os.path.isdir(output):
+            return ("that path ends with a slash but is not an "
+                    "existing directory — drop the trailing "
+                    "slash or create the directory first")
+        return ("that is a directory — give a file path, "
+                "e.g. -o poster.svg")
+    if exc.errno == errno_mod.ENOTDIR:
+        return ("a component of that path is not a directory — "
+                "check the path, e.g. -o poster.svg")
+    if isinstance(exc, FileNotFoundError):
+        parent = os.path.dirname(output)
+        missing = parent
+        while missing and not os.path.isdir(missing):
+            up = os.path.dirname(missing)
+            if up == missing:
+                break
+            missing = up if os.path.isdir(up) else missing
+            if os.path.isdir(up):
+                break
+            missing = up
+        # First missing component as written:
+        parts = parent.split(os.sep)
+        acc = os.sep if os.path.isabs(parent) else ""
+        first_missing = parent
+        for part in parts:
+            if not part:
+                continue
+            acc = os.path.join(acc, part) if acc else part
+            if not os.path.isdir(acc):
+                first_missing = acc
+                break
+        return (f"the directory {first_missing} does not exist "
+                f"— create it or choose another -o path")
+    if isinstance(exc, PermissionError):
+        return "permission denied — choose a writable -o path"
+    return exc.strerror or str(exc)
+
+
+def _dirty_config_warnings(repo):
+    """Uncommitted .mailmap/.gitattributes (or info/attributes)
+    can still influence numbers; say so instead of silently
+    changing the poster. Checked by comparing blob hashes with
+    --no-filters, never `git status` (which can run clean
+    filters configured by the repository)."""
+    warnings = []
+    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    if top:
+        dirty = False
+        pathspecs = [".mailmap", ".gitattributes",
+                     ":(glob)**/.mailmap",
+                     ":(glob)**/.gitattributes"]
+        tracked = _git_ok(top, "ls-files", "-s", "-z", "--",
+                          *pathspecs)
+        if tracked:
+            for entry in tracked.split("\x00"):
+                if "\t" not in entry:
+                    continue
+                meta, path = entry.split("\t", 1)
+                if os.path.basename(path).casefold() not in (
+                        ".mailmap", ".gitattributes"):
+                    continue
+                head_blob = _git_ok(top, "rev-parse", "-q",
+                                    "--verify", f"HEAD:{path}")
+                current = _git_ok(
+                    top, "hash-object", "--no-filters", "--",
+                    path)
+                if current != head_blob:
+                    dirty = True
+        untracked = _git_ok(top, "ls-files", "--others", "-z",
+                            "--", *pathspecs)
+        if untracked and any(
+                os.path.basename(path).casefold() in (
+                    ".mailmap", ".gitattributes")
+                for path in untracked.split("\x00") if path):
+            dirty = True
+        if dirty:
+            warnings.append(
+                "uncommitted .mailmap/.gitattributes present; "
+                "author names and binary/text detection may "
+                "reflect the uncommitted versions")
+    for query in ("--absolute-git-dir", "--git-common-dir"):
             path = _git_ok(repo, "rev-parse", query)
             if path:
                 if not os.path.isabs(path):

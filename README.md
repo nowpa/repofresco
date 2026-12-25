@@ -223,10 +223,14 @@ Honest list, not fine print:
   with `�` on the poster, with a warning.
 - Uncommitted `.mailmap`/`.gitattributes` can still influence
   names and binary detection where HEAD has no committed
-  version; RepoFresco warns when it sees them. Repository config
-  and environment cannot redirect or execute anything: `GIT_*`
-  variables are scrubbed and the git settings that affect
-  numbers or run commands are pinned.
+  version; RepoFresco warns when it sees them. `GIT_*`
+  environment variables are scrubbed and the repository-config
+  settings that affect numbers or run commands are pinned
+  (signature display, external diff/textconv, credential and
+  transport protocols, rename detection, mailmap/attributes
+  sources, encoding, color, trace2, commit-graph). Your own
+  global/system git config remains trusted, as with any git
+  command.
 - Tested on Ubuntu, Windows, and macOS with Python 3.9 and 3.12
   (plus 3.13 on Ubuntu) in CI. `git` 2.40+ is recommended (older
   git may read binary/text attributes from the worktree instead
