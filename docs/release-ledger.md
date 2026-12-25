@@ -104,3 +104,8 @@ listing, PNG export (zero-dependency conflict) — recorded,
 not stuffed into 0.2.0.
 
 Post-0.2.0 queue additions: --since/--until, --anonymize/mask/watermark (threat model first), north-star measurement.
+
+Performance note: local full suite 514.9s under
+20-line contention (CI ubuntu 10-20s, windows 53-79s);
+re-measure quiet before freeze. dependency-review is
+configured (PR-only) but has never run (0 PRs).

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- ..foo path handling, deinitialized/prunable leftover
+  files, .git pointer output refusal, yank procedure.
+
 Trust-boundary and counting-honesty hardening from ten audit
 rounds, plus `--year`/`--theme`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be

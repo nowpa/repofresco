@@ -234,7 +234,7 @@ GitHub API, where RepoFresco is offline and local-only:
 | Best at | a shareable banner for a README | watching a project grow over time | deep per-author statistics | a local contributions calendar in your terminal | always-fresh profile cards | rich profile dashboards |
 
 Honest trade-offs: RepoFresco is a snapshot, not a movie (Gource),
-a full HTML report ([GitStats](https://github.com/shenxianpeng/GitStats),
+a full HTML report and a --wrapped share card ([GitStats](https://github.com/shenxianpeng/GitStats),
 102 stars, pip-installed static HTML/JSON with its own Action),
 an audit (gitinspector), a calendar (git-stats), and it never
 updates itself. github-readme-stats does update itself; its

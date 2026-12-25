@@ -616,7 +616,7 @@ def other_ref_commits(repo):
         if peeled_type == "commit" and peeled:
             tips.append(peeled)
         elif objtype == "commit" and oid:
-            tips.append(oid)
+            tips.append(oid.lower())
     # Pseudo-refs (FETCH_HEAD and friends) can hold commits no
     # real ref reaches; enumerate them too. A pseudo-ref file
     # that exists but does not peel to a commit is corrupt:
@@ -647,8 +647,8 @@ def other_ref_commits(repo):
             for line in raw.decode("utf-8", "replace") \
                     .splitlines():
                 oid = line.split()[0] if line.split() else ""
-                if re.fullmatch(r"[0-9a-f]{40,64}", oid):
-                    tips.append(oid)
+                if re.fullmatch(r"[0-9a-fA-F]{40,64}", oid):
+                    tips.append(oid.lower())
     # AUTO_MERGE legitimately holds a tree during a conflicted
     # merge (MERGE_HEAD covers the commit); only a corrupt
     # AUTO_MERGE is unknown.
@@ -2257,6 +2257,10 @@ def _check_output(output, repo):
     warnings = []
     if output == "-":
         return warnings
+    if os.path.basename(os.path.abspath(output)) == ".git":
+        raise RepoFrescoError(
+            "output would overwrite a .git pointer file and "
+            "break the worktree — choose another -o path")
     if output in ("/dev/stdout", "/dev/stderr") or \
             output.startswith("/dev/fd/"):
         raise RepoFrescoError(
