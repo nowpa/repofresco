@@ -1358,3 +1358,67 @@ class AuditRound7(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             with open(out, encoding="utf-8") as fh:
                 self.assertIn("synthetic demo data", fh.read())
+
+
+class AuditRound8(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..",
+                          "repofresco.py"), *args],
+            capture_output=True, text=True)
+
+    def make_repo(self, td):
+        env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                   GIT_AUTHOR_EMAIL="ada@example.com",
+                   GIT_COMMITTER_NAME="Ada",
+                   GIT_COMMITTER_EMAIL="ada@example.com")
+        subprocess.run(["git", "init", "-q", td], check=True,
+                       env=env)
+        return env
+
+    def commit(self, td, env, name, content, msg):
+        path = os.path.join(td, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content)
+        subprocess.run(["git", "-C", td, "add", "-A"],
+                       check=True, env=env)
+        subprocess.run(["git", "-C", td, "commit", "-qm", msg],
+                       check=True, env=env)
+
+    def test_skip_worktree_seen_from_subdir_and_untracked_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.make_repo(td)
+            self.commit(td, env, "f.txt", "a\n", "one")
+            self.commit(td, env, "sub/g.txt", "g\n", "two")
+            subprocess.run(["git", "-C", td, "update-index",
+                            "--skip-worktree", "f.txt"],
+                           check=True, env=env)
+            out = os.path.join(td, "posters", "p.svg")
+            os.makedirs(os.path.dirname(out))
+            with open(os.path.join(td, "posters", "hidden.txt"),
+                      "w") as fh:
+                fh.write("dirty\n")
+            proc = self.run_cli(os.path.join(td, "sub"),
+                                "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("skip-worktree", proc.stderr)
+            self.assertIn("uncommitted changes", proc.stderr)
+
+    def test_historical_lfs_and_corrupt_stash(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.make_repo(td)
+            self.commit(td, env, ".gitattributes",
+                        "*.bin filter=lfs -text\n", "lfs")
+            self.commit(td, env, ".gitattributes",
+                        "*.bin binary\n", "no-lfs")
+            with open(os.path.join(td, ".git", "refs", "stash"),
+                      "w") as fh:
+                fh.write("garbage\n")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(td, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Git LFS", proc.stderr)
+            self.assertIn("could not verify whether a stash",
+                          proc.stderr)

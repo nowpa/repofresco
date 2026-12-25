@@ -76,7 +76,7 @@ until a Marketplace listing is decided:
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0  # full history, or the poster is shallow
-- uses: nowpa/repofresco@29b23bddd7d5d821d7b4edc6a9f2b601ec599a5e # pin a full SHA
+- uses: nowpa/repofresco@b281cf7480ecd6567ff71d67599e39ac49589852 # pin a full SHA
   with:
     output: poster.svg
     theme: light
@@ -297,7 +297,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 72 tests
+python3 -m unittest discover -s tests   # 74 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 

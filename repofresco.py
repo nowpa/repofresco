@@ -2337,6 +2337,9 @@ def _skip_worktree_present(repo):
     if _git_ok(repo, "rev-parse",
                "--is-bare-repository") == "true":
         return False  # no worktree, no hidden changes
+    # ls-files is cwd-scoped: from a subdirectory it would
+    # only scan that subtree and miss bits elsewhere.
+    repo = _git_ok(repo, "rev-parse", "--show-toplevel") or repo
     timeout = _query_timeout()
     if timeout is None:
         return None
@@ -2418,7 +2421,9 @@ def _lfs_configured(repo):
     # HEAD; pointer blobs in older commits still count as text.
     state, hit = _git_query(
         repo, "log", "-1", "--format=%H", "-S", "filter=lfs",
-        "--", ".gitattributes", ":(glob)**/.gitattributes")
+        "--no-ext-diff", "--no-textconv",
+        "--", ":(top).gitattributes",
+        ":(top,glob)**/.gitattributes")
     if state != "ok":
         return None
     return bool(hit)

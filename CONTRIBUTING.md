@@ -32,6 +32,8 @@ move the `## Unreleased` notes in `CHANGELOG.md` under the new
 version with its date, update the test count in `README.md` and
 `CHANGELOG.md`, update the pinned release version in the README
 single-file `curl` example and the bug-report form placeholder,
+update `CITATION.cff` version/date-released to match the
+changelog heading date,
 regenerate `examples/demo.svg` if the demo changed,
 run the full test suite, then push a matching `vX.Y.Z` tag. The release workflow re-runs the
 tests, verifies that the tag, `--version`, and changelog section
