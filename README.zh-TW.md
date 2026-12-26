@@ -42,8 +42,9 @@ GitHub social preview 只接受 PNG/JPG/GIF，SVG 需先轉檔，方式見
 GitHub Actions：tree 內有 composite `action.yml`，可用 git ref
 引用；Marketplace 上架文案與清單已備妥於
 [docs/marketplace.md](docs/marketplace.md)，尚未上架、不宣稱已上架。
-OpenSSF Scorecard workflow 已加入
-（`.github/workflows/scorecard.yml`），首次發布結果完成前不宣稱分數。
+OpenSSF Scorecard 已由 `.github/workflows/scorecard.yml` 執行並
+公開結果（2026-12-26 首次發布），分數見英文版 README 徽章，
+為公開評測、非自我宣稱。
 無障礙說明見 [ACCESSIBILITY.md](ACCESSIBILITY.md)；安全政策見
 [SECURITY.md](SECURITY.md)。
 

@@ -75,10 +75,10 @@ actions. On 2026-12-26 the maintainer allowlisted
 `ossf/scorecard-action@*` (the single pattern exception, SHA
 pinning still required) and `.github/workflows/scorecard.yml`
 was added back (pushes to `main`, weekly,
-branch-protection-rule changes, publishes results). No score
-is claimed until its first published run completes; CodeQL +
-dependency review remain the other automated supply-chain
-checks. Deferred with reasons:
+branch-protection-rule changes, publishes results). The first
+published run completed 2026-12-26 and the README badge shows
+the live published score; CodeQL + dependency review remain
+the other automated supply-chain checks. Deferred with reasons:
 PyPI/Homebrew/Docker packaging and a
 published GitHub Action (account/commercial decisions for the
 maintainer; `action.yml` in the tree is usable via a git ref

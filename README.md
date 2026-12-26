@@ -25,6 +25,7 @@ every commit.*
 [![CI](https://github.com/nowpa/repofresco/actions/workflows/ci.yml/badge.svg)](https://github.com/nowpa/repofresco/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nowpa/repofresco)](https://github.com/nowpa/repofresco/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/nowpa/repofresco/badge)](https://scorecard.dev/viewer/?uri=github.com/nowpa/repofresco)
 
 Zero dependencies: Python 3.9+ standard library plus the `git` binary
 you already have. No network, no telemetry. It reads a local

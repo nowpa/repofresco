@@ -9,7 +9,8 @@
   listing preparation (`docs/marketplace.md`; prepared, not
   listed), and an OpenSSF Scorecard workflow
   (`.github/workflows/scorecard.yml`, SHA-pinned, publishes
-  results; no score claimed until its first published run).
+  results; first published run completed 2026-12-26, badge
+  in README).
   Traditional Chinese README now embeds the demo GIF and the
   self poster with alt text and synthetic-vs-real captions.
 
