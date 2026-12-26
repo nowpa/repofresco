@@ -21,7 +21,7 @@ unrecorded numbers.
 ## Version decision
 
 Next release is **0.2.0**, not 0.1.2: it adds user-facing
-features (`--year`, `--theme`), changes poster layout (caveat
+features (`--year`, `--theme`, `--wrapped`), changes poster layout (caveat
 footer), and changes counting on some posters (rename
 generations, custom refs, fail-closed scope). Pre-1.0 semver:
 minor bump for features/behaviour changes, patch for fixes
@@ -180,3 +180,47 @@ is recorded as open, not estimated.
   queue-cancelled with zero steps after ~15 minutes.
   Queue-cancelled is not a pass; real failures are fixed
   in code, never by relaxing tests.
+
+Friend-review additions, eighteenth review (2026-12-26,
+deduplicated against the queue above; post-0.2.0 unless noted):
+
+- Done in this change, not queued: `--wrapped` year-in-review
+  poster (twelve monthly buckets, busiest month; defaults to
+  the current UTC year, `--year` picks another) and the camo
+  hover wording fix (bar `<title>` tooltips do not fire when
+  the SVG is embedded as an image in a GitHub README).
+- Already queued, not duplicated: `--anonymize` (recorded
+  above as --anonymize/mask/watermark, threat model first);
+  README first-screen restructure (recorded as the scope of
+  the queued README layering item); built-in PNG export
+  (recorded above, zero-dependency conflict).
+- New queue items: real dogfood first image (paint this
+  repository itself for the README lead image instead of, or
+  beside, the synthetic demo — keep the synthetic label
+  honest, re-decide the CI demo byte-guard, regenerate at
+  release); `--hide-authors` (remove the authors panel and
+  reallocate its space; distinct from masking names, design
+  together with `--anonymize`, including what happens to the
+  AUTHORS card); `--exclude-lockfiles` (define the lockfile
+  list, how lines/hotspot denominators change, and label the
+  exclusion on the poster); `--size og|banner|square` (real
+  layout reflow per size, not a canvas rescale; minimum font
+  sizes hold); `--theme both` (two outputs: naming, stdout
+  conflict, partial-failure atomicity, Action outputs); PNG
+  bridge remainder (the conversion recipe is already in the
+  README — what is queued is an example workflow/Action step
+  that renders and uploads a PNG artifact with runner tools,
+  keeping the CLI zero-dependency); fresco/blueprint themes
+  (named palettes, distinct from the queued auto/high-contrast
+  work; per-palette contrast assertions); tag milestones
+  (annotated vs lightweight tags, tags not reachable from
+  HEAD, tagger vs commit dates, clutter cap, caveat label);
+  single-author layout (reallocate the authors panel when
+  there is one author, without implying a team; interacts
+  with `--hide-authors`).
+- Gated on a maintainer decision, recorded not stuffed in:
+  GitHub Pages gallery (Pages enablement is a Settings call;
+  overlaps the deferred documentation site — gallery content
+  would be theme/size/wrapped examples with alt text and no
+  tracking) and ecosystem cross-promotion (linking sibling
+  projects waits for the promotion-timing decision).

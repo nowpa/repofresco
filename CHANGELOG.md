@@ -3,7 +3,7 @@
 ## Unreleased
 
 Trust-boundary and counting-honesty hardening from twelve
-audit rounds, plus `--year`/`--theme`. Numbers on some posters will
+audit rounds, plus `--year`/`--theme`/`--wrapped`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be
 **0.2.0** (features + counting/layout changes, pre-1.0 minor),
 not 0.1.2; see docs/release-ledger.md.
@@ -186,7 +186,19 @@ not 0.1.2; see docs/release-ledger.md.
   pin >5 commits behind the tag and stale pre-release prose
   (`will be`/`Next release`/unreleased-work wording).
 
-94 tests.
+- **`--wrapped` year-in-review poster** (friend review,
+  year-end): twelve monthly buckets for one calendar year with
+  empty months kept visible, month labels, busiest month, and a
+  segmented accent strip, on the same 1200×630 canvas and
+  counting rules as `--year`. Defaults to the current UTC year;
+  `--wrapped --year YYYY` paints another year; a year with no
+  commits errors with the next step instead of an empty poster.
+  The composite Action gains a matching `wrapped` input. Docs:
+  the rhythm hover claim is corrected — bar `<title>` tooltips
+  show when the SVG is opened directly or inlined, not when it
+  is embedded as an image in a GitHub README (camo proxy).
+
+97 tests.
 
 ## 0.1.1 — 2026-12-25
 

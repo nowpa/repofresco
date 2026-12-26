@@ -2150,6 +2150,108 @@ class AuditRound11(unittest.TestCase):
                     or ".gitattributes" in proc.stderr)
 
 
+class Wrapped(unittest.TestCase):
+    """--wrapped: one calendar year, twelve monthly buckets."""
+
+    def mk(self, day):
+        return {"sha": "x", "author": "Ada", "email": "",
+                "date": datetime.date.fromisoformat(day),
+                "subject": "", "files": ["f.txt"], "renames": [],
+                "added": 1, "deleted": 0, "binary": 0}
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..",
+                          "repofresco.py"), *args],
+            capture_output=True, text=True)
+
+    def test_monthly_buckets_and_render(self):
+        commits = [self.mk("2025-06-15"), self.mk("2025-01-20"),
+                   self.mk("2025-01-06")]
+        stats = rf.compute_stats(commits, wrapped_year=2025)
+        label, buckets = stats["rhythm"]
+        self.assertEqual(label, "commits per month")
+        self.assertEqual(len(buckets), 12)
+        self.assertEqual(buckets[0],
+                         (datetime.date(2025, 1, 1), 2))
+        self.assertEqual(buckets[5],
+                         (datetime.date(2025, 6, 1), 1))
+        # Empty months stay visible, December included.
+        self.assertEqual(buckets[11],
+                         (datetime.date(2025, 12, 1), 0))
+        svg = rf.render_svg("t", stats)
+        ET.fromstring(svg)
+        self.assertIn("2025 WRAPPED", svg)
+        self.assertIn("2025 wrapped git history poster", svg)
+        self.assertIn("busiest month Jan 2025 (2 commits)", svg)
+        for month in ("Jan", "Jun", "Dec"):
+            self.assertIn(f">{month}</text>", svg)
+        # Must-stay-clean: the plain poster is unchanged in kind.
+        plain = rf.render_svg(
+            "t", rf.compute_stats(commits))
+        self.assertNotIn("WRAPPED", plain)
+        self.assertIn("commits per week", plain)
+        with self.assertRaises(ValueError):
+            rf.compute_stats(commits, wrapped_year=10000)
+
+    def test_cli_wrapped_year_and_empty_year(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                       GIT_AUTHOR_EMAIL="ada@example.com",
+                       GIT_COMMITTER_NAME="Ada",
+                       GIT_COMMITTER_EMAIL="ada@example.com")
+            subprocess.run(["git", "init", "-q", td], check=True,
+                           env=env)
+            for name, when in (("a.txt", "2024-06-01T12:00:00Z"),
+                               ("b.txt", "2025-03-01T12:00:00Z"),
+                               ("c.txt", "2025-03-02T12:00:00Z")):
+                with open(os.path.join(td, name), "w") as fh:
+                    fh.write("x\n")
+                dated = dict(env, GIT_AUTHOR_DATE=when,
+                             GIT_COMMITTER_DATE=when)
+                subprocess.run(["git", "-C", td, "add", "-A"],
+                               check=True, env=dated)
+                subprocess.run(
+                    ["git", "-C", td, "commit", "-qm", name],
+                    check=True, env=dated)
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(td, "--wrapped", "--year",
+                                "2025", "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("(2 commits,", proc.stdout)
+            with open(out, encoding="utf-8") as fh:
+                svg = fh.read()
+            self.assertIn("2025 WRAPPED", svg)
+            self.assertIn("2025 wrapped (UTC author dates)", svg)
+            self.assertIn("busiest month Mar 2025 (2 commits)",
+                          svg)
+            proc = self.run_cli(td, "--wrapped", "--year",
+                                "1999", "-o", out)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("no commits", proc.stderr)
+            self.assertIn("--wrapped", proc.stderr)
+
+    def test_demo_wrapped_default_year(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli("--demo", "--wrapped", "--year",
+                                "2025", "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                self.assertIn("2025 WRAPPED", fh.read())
+            # Without --year, --wrapped means the current UTC
+            # year; demo data covers 2025 only.
+            proc = self.run_cli("--demo", "--wrapped", "-o", out)
+            current = datetime.datetime.now(
+                datetime.timezone.utc).year
+            if current == 2025:
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            else:
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("try --year 2025", proc.stderr)
+
+
 class DocConsistency(unittest.TestCase):
     def test_docs_agree_on_rounds_pin_and_bump_guard(self):
         root = os.path.join(os.path.dirname(__file__), "..")
@@ -2174,3 +2276,9 @@ class DocConsistency(unittest.TestCase):
         ledger = read(os.path.join(
             "docs", "release-ledger.md"))
         self.assertIn("pre-release prose", ledger)
+        # Camo/img embeds do not fire SVG hover tooltips; the
+        # README must not promise hovering in a README embed.
+        self.assertIn("camo", readme)
+        self.assertIn("opened directly", readme)
+        self.assertNotIn("hovering a bar shows", readme)
+        self.assertIn("--wrapped", readme)

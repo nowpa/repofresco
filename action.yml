@@ -16,6 +16,9 @@ inputs:
   theme:
     description: dark or light
     default: dark
+  wrapped:
+    description: '"true" for a year-in-review poster (year input, or current UTC year)'
+    default: "false"
   python-executable:
     description: Python interpreter to run RepoFresco with
     default: ""
@@ -36,11 +39,17 @@ runs:
         RF_TITLE: ${{ inputs.title }}
         RF_YEAR: ${{ inputs.year }}
         RF_THEME: ${{ inputs.theme }}
+        RF_WRAPPED: ${{ inputs.wrapped }}
         RF_PYTHON: ${{ inputs.python-executable }}
       run: |
         args=("$RF_REPO" --output="$RF_OUTPUT" --theme="$RF_THEME")
         [ -n "$RF_TITLE" ] && args+=("--title=$RF_TITLE")
         [ -n "$RF_YEAR" ] && args+=("--year=$RF_YEAR")
+        case "$RF_WRAPPED" in
+          true) args+=(--wrapped) ;;
+          false|"") ;;
+          *) echo "repofresco action: wrapped must be true or false" >&2; exit 2 ;;
+        esac
         PY="${RF_PYTHON:-python3}"
         if [ -z "$RF_PYTHON" ] && [ "$RUNNER_OS" = "Windows" ]; then PY=python; fi
         "$PY" "$GITHUB_ACTION_PATH/repofresco.py" "${args[@]}"

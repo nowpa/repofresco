@@ -114,7 +114,7 @@ python3 repofresco-X.Y.Z/repofresco.py --demo -o poster.svg
 
 ```bash
 python3 repofresco.py [REPO] [-o OUTPUT] [--title NAME] [--demo]
-                       [--year YYYY] [--theme dark|light]
+                       [--year YYYY] [--theme dark|light] [--wrapped]
 python3 repofresco.py --version
 ```
 
@@ -126,7 +126,20 @@ python3 repofresco.py --version
 | `--demo` | Render deterministic synthetic data instead of a repo (takes no `REPO` argument) |
 | `--year YYYY` | Only paint commits whose UTC author date falls in that year (evil-merge extras follow their merge commit); the poster is labelled "year YYYY only" |
 | `--theme` | `dark` (default) or `light` poster palette |
+| `--wrapped` | Year-in-review poster: twelve monthly buckets (empty months kept visible), busiest month, segmented accent strip. Defaults to the current UTC year; combine with `--year YYYY` for another year |
 | `--version` | Print the version and exit |
+
+Year-end, one command:
+
+```bash
+python3 repofresco.py ~/code/my-project --wrapped -o wrapped.svg
+python3 repofresco.py ~/code/my-project --wrapped --year 2025 -o wrapped-2025.svg
+```
+
+`--wrapped` paints only that year's commits (UTC author dates,
+same counting rules as `--year`) and labels the poster
+"YYYY WRAPPED". A year with no commits is an error naming the
+next step, not an empty poster.
 
 A value starting with `-` needs the `=` form: `--title=-foo`,
 `--output=-x.svg`.
@@ -146,16 +159,23 @@ seconds to read (one budget for the whole run).
 - **Headline numbers** — commits, authors, active days, longest
   daily streak, lines added/deleted
 - **Rhythm** — commits per week (per month, then per year or
-  grouped years, as the span grows), empty periods kept visible so
-  gaps tell their story; hovering a bar shows its bucket start and
-  count. One outlier timestamp (an imported 1970 commit, a
-  clock-skewed far-future date) widens the buckets instead of
-  stretching the chart into hundreds of invisible bars
+  grouped years, as the span grows; `--wrapped` always shows the
+  year's twelve months), empty periods kept visible so
+  gaps tell their story. Each bar carries a `<title>` with its
+  bucket start and count, shown on hover when the SVG is
+  opened directly in a browser or inlined in a page — not when
+  it is embedded as an image, as in a GitHub README (external
+  images there also pass through GitHub's camo proxy), where
+  the poster is a static picture. One outlier timestamp (an
+  imported 1970 commit, a clock-skewed far-future date) widens
+  the buckets instead of stretching the chart into hundreds of
+  invisible bars
 - **Authors** — top 6 by commit count (labelled with the total
   when there are more)
 - **File hotspots** — the 3 most-touched files (labelled with the
   total file count when there are more)
 - **Milestones** — busiest day, earliest and latest author date
+  (`--wrapped`: busiest day and busiest month instead)
 
 ## How the numbers are counted
 
@@ -245,10 +265,11 @@ GitHub API, where RepoFresco is offline and local-only:
 | Network | none, ever | none | none for text/JSON; default HTML loads external jQuery (use `htmlembedded` for offline) | none | required (GitHub API) | required (GitHub API) |
 | Best at | a shareable banner for a README | watching a project grow over time | deep per-author statistics | a local contributions calendar in your terminal | always-fresh profile cards | rich profile dashboards |
 
-Honest trade-offs: RepoFresco is a snapshot, not a movie (Gource),
-a full HTML report and a --wrapped share card ([GitStats](https://github.com/shenxianpeng/GitStats),
-102 stars, pip-installed static HTML/JSON with its own Action),
-an audit (gitinspector), a calendar (git-stats), and it never
+Honest trade-offs: RepoFresco is a snapshot, not a movie (Gource)
+or a full HTML report ([GitStats](https://github.com/shenxianpeng/GitStats),
+102 stars, pip-installed static HTML/JSON with its own Action;
+its `--wrapped` is one static year poster, not a share-card
+suite), an audit (gitinspector), a calendar (git-stats), and it never
 updates itself. github-readme-stats does update itself; its
 public instance only sees public data and is best-effort, while
 self-hosting or its GitHub Action with your own token can include
@@ -279,7 +300,9 @@ Honest list, not fine print:
 - Dates are author dates in UTC, as described above. A future
   author date (clock skew, crafted history) is painted as-is and
   warned about, not corrected.
-- One fixed layout with a dark (default) or light theme
+- One fixed 1200×630 layout (the `--wrapped` variant changes the
+  rhythm to twelve months on the same canvas) with a dark
+  (default) or light theme
   (`--theme light`); there is no PNG export. Convert the SVG
   externally for PNG (see the social-preview note at the top).
   A ready-made 1280×640 social preview is at
@@ -335,7 +358,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 94 tests
+python3 -m unittest discover -s tests   # 97 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 

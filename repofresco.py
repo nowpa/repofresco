@@ -1827,13 +1827,15 @@ def _classify_log_failure(repo, stderr_text):
     return RepoFrescoError(f"not a git repository: {repo} ({detail})")
 
 
-def read_stats(repo, progress=None, year=None):
+def read_stats(repo, progress=None, year=None, wrapped=False):
     """Stream HEAD's history and return aggregated stats.
 
     Raises RepoFrescoError with a plain-language message and the
     next step to try. `year` keeps only commits whose UTC
     author date falls in that year (evil-merge extras follow
-    their merge commit's author date)."""
+    their merge commit's author date). `wrapped` (with `year`)
+    switches the rhythm to that year's twelve monthly buckets.
+    """
     _preflight_special_files(repo)
     _validate_repo(repo)
     _check_special_files(repo)
@@ -1916,16 +1918,18 @@ def read_stats(repo, progress=None, year=None):
                 "HEAD tree too large to verify rename "
                 "lineage tie-breaks; a hotspot may credit a "
                 "deleted sibling name")
-    stats = compute_stats(stream, boundary_shas=boundary,
-                          progress=progress,
-                          head_paths=head_paths)
+    stats = compute_stats(
+        stream, boundary_shas=boundary, progress=progress,
+        head_paths=head_paths,
+        wrapped_year=year if wrapped else None)
     stats["git_warnings"] = git_warnings
     stats["shallow"] = shallow
     if stats["total"] == 0:
         if year is not None:
             raise RepoFrescoError(
                 f"no commits with an author date in {year} "
-                f"in {repo} — drop --year or pick another year")
+                f"in {repo} — drop --year/--wrapped or pick "
+                f"another year")
         raise RepoFrescoError(
             f"repository has no commits yet: {repo}")
     return stats
@@ -2083,7 +2087,8 @@ def _identity_name(name):
 
 
 def compute_stats(commits, boundary_shas=frozenset(),
-                  progress=None, head_paths=frozenset()):
+                  progress=None, head_paths=frozenset(),
+                  wrapped_year=None):
     """Aggregate an iterable of commits (newest first) without
     retaining it. Memory is bounded by distinct authors, files,
     and days — not by history size.
@@ -2105,7 +2110,14 @@ def compute_stats(commits, boundary_shas=frozenset(),
     last — possibly the deleted c.txt. When `head_paths` is
     known, a lineage whose label survives at HEAD wins the
     claim on the ancestor path; the losing branch keeps its
-    own touches under its own name."""
+    own touches under its own name.
+
+    `wrapped_year` switches the rhythm to that calendar year's
+    twelve monthly buckets (empty months kept visible); the
+    caller pre-filters commits to the year, as `--year` does.
+    """
+    if wrapped_year is not None and not 1 <= wrapped_year <= 9999:
+        raise ValueError("wrapped_year must be between 1 and 9999")
     head_keys = {_label_key(path) for path in head_paths}
     per_day = collections.Counter()
     authors = collections.Counter()
@@ -2280,7 +2292,8 @@ def compute_stats(commits, boundary_shas=frozenset(),
                 "rhythm": ("commits per week", []),
                 "hotspot_count": 0, "binary_touches": 0,
                 "clamped_dates": 0, "counts_capped": False,
-                "non_utf8_labels": False}
+                "non_utf8_labels": False,
+                "wrapped_year": wrapped_year}
     # Ties go to the earliest day (documented, deterministic).
     busiest_day, busiest_count = max(
         per_day.items(),
@@ -2313,12 +2326,15 @@ def compute_stats(commits, boundary_shas=frozenset(),
         "added": added,
         "deleted": deleted,
         "longest_streak": _longest_streak(sorted(per_day)),
-        "rhythm": _rhythm(per_day),
+        "rhythm": (_wrapped_rhythm(per_day, wrapped_year)
+                   if wrapped_year is not None
+                   else _rhythm(per_day)),
         "hotspot_count": len(lineage_counts),
         "binary_touches": binary_touches,
         "clamped_dates": clamped_dates,
         "counts_capped": counts_capped,
         "non_utf8_labels": non_utf8,
+        "wrapped_year": wrapped_year,
     }
 
 
@@ -2328,6 +2344,21 @@ def _longest_streak(sorted_days):
         run = run + 1 if (cur - prev).days == 1 else 1
         best = max(best, run)
     return best if sorted_days else 0
+
+
+def _wrapped_rhythm(per_day, year):
+    """Twelve monthly buckets for one calendar year, January to
+    December, empty months kept visible: a wrapped poster shows
+    the whole year, not just the span between first and last
+    commit. Commits outside the year (the caller pre-filters)
+    are not bucketed."""
+    counts = collections.Counter()
+    for day, n in per_day.items():
+        if day.year == year:
+            counts[day.month] += n
+    return ("commits per month",
+            [(datetime.date(year, month, 1), counts.get(month, 0))
+             for month in range(1, 13)])
 
 
 def _rhythm(per_day):
@@ -2724,9 +2755,16 @@ _THEMES = {
 }
 
 
-def render_svg(title, stats, note=None, theme="dark"):
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+           "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def render_svg(title, stats, note=None, theme="dark",
+               wrapped_year=None):
     if not stats.get("total"):
         raise ValueError("cannot render a poster with no commits")
+    if wrapped_year is None:
+        wrapped_year = stats.get("wrapped_year")
     pal = _THEMES.get(theme, _THEMES["dark"])
     bg, panel = pal["bg"], pal["panel"]
     ink, muted = pal["ink"], pal["muted"]
@@ -2738,9 +2776,14 @@ def render_svg(title, stats, note=None, theme="dark"):
         f'height="{H}" viewBox="0 0 {W} {H}" role="img" '
         f'lang="en" '
         f'aria-labelledby="poster-title poster-desc">',
-        f'<title id="poster-title">{_esc(title, 200)} — git '
-        f'history poster</title>',
-        f'<desc id="poster-desc">Git history poster for '
+        f'<title id="poster-title">{_esc(title, 200)} — '
+        + (f'{wrapped_year} wrapped git history poster'
+           if wrapped_year is not None
+           else 'git history poster') + '</title>',
+        f'<desc id="poster-desc">'
+        + (f'{wrapped_year} wrapped: ' if wrapped_year is not None
+           else '')
+        + 'Git history poster for '
         f'{_esc(title, 200)}: '
         f'{stats["total"]:,} '
         f'{"commit" if stats["total"] == 1 else "commits"} by '
@@ -2756,12 +2799,25 @@ def render_svg(title, stats, note=None, theme="dark"):
         f'height="{H}"/></clipPath>',
         f'<g clip-path="url(#poster-clip)">',
         f'<rect width="{W}" height="{H}" fill="{bg}"/>',
-        f'<rect x="0" y="0" width="{W}" height="8" '
-        f'fill="{accents[0]}"/>',
+    ]
+    if wrapped_year is not None:
+        # Segmented accent strip: the wrapped poster's marker.
+        seg = W / len(accents)
+        for i, color in enumerate(accents):
+            parts.append(
+                f'<rect x="{_fmt(i * seg)}" y="0" '
+                f'width="{_fmt(seg)}" height="8" fill="{color}"/>')
+    else:
+        parts.append(f'<rect x="0" y="0" width="{W}" height="8" '
+                     f'fill="{accents[0]}"/>')
+    subtitle = (f"{wrapped_year} WRAPPED   ·   "
+                if wrapped_year is not None else "")
+    parts += [
         _text(56, 72, title, 44, ink, weight="bold", limit=44,
               max_width=W - 112),
         _text(56, 104,
-              f"{stats['first'].isoformat()} → "
+              subtitle
+              + f"{stats['first'].isoformat()} → "
               f"{stats['last'].isoformat()}"
               f"   ·   painted by RepoFresco", 17, muted,
               max_width=W - 112),
@@ -2814,12 +2870,19 @@ def render_svg(title, stats, note=None, theme="dark"):
                      f'rx="2" fill="{color}" opacity="0.92">'
                      f'<title>{day.isoformat()}: {count}</title>'
                      f'</rect>')
-    parts.append(_text(px + 22, base + 24,
-                       buckets[0][0].isoformat(), 12, muted))
-    if len(buckets) > 1:
-        parts.append(_text(px + pw - 22, base + 24,
-                           buckets[-1][0].isoformat(), 12, muted,
-                           anchor="end"))
+    if wrapped_year is not None:
+        for i, (day, _count) in enumerate(buckets):
+            parts.append(_text(
+                px + 22 + i * slot + slot / 2, base + 24,
+                _MONTHS[day.month - 1], 12, muted,
+                anchor="middle"))
+    else:
+        parts.append(_text(px + 22, base + 24,
+                           buckets[0][0].isoformat(), 12, muted))
+        if len(buckets) > 1:
+            parts.append(_text(px + pw - 22, base + 24,
+                               buckets[-1][0].isoformat(), 12,
+                               muted, anchor="end"))
     parts.append(_text(px + 118, py + 34, f"peak {peak}", 13,
                        muted))
 
@@ -2858,16 +2921,28 @@ def render_svg(title, stats, note=None, theme="dark"):
                        for d, (_, n) in zip(displays, hot))
         or "no files",
         16, ink, max_width=W - 112))
-    parts.append(_text(
-        56, hy + 58,
+    milestone = (
         f"busiest day {stats['busiest_day'].isoformat()} "
         f"({stats['busiest_count']} "
-        f"{'commit' if stats['busiest_count'] == 1 else 'commits'})"
-        f"   ·   "
-        f"earliest author date {stats['first'].isoformat()}"
-        f"   ·   latest author date "
-        f"{stats['last'].isoformat()} (UTC)", 15, muted,
-        max_width=W - 112))
+        f"{'commit' if stats['busiest_count'] == 1 else 'commits'})")
+    if wrapped_year is not None and buckets:
+        # Ties go to the earliest month, like busiest day.
+        month_day, month_count = max(
+            buckets, key=lambda kv: (kv[1], -kv[0].month))
+        milestone += (
+            f"   ·   busiest month "
+            f"{_MONTHS[month_day.month - 1]} {wrapped_year} "
+            f"({month_count} "
+            f"{'commit' if month_count == 1 else 'commits'})"
+            f"   ·   author dates in UTC")
+    else:
+        milestone += (
+            f"   ·   "
+            f"earliest author date {stats['first'].isoformat()}"
+            f"   ·   latest author date "
+            f"{stats['last'].isoformat()} (UTC)")
+    parts.append(_text(56, hy + 58, milestone, 15, muted,
+                       max_width=W - 112))
     if note:
         for i, line in enumerate(
                 _wrap_note(_clean(note), W - 112, 13)):
@@ -4145,6 +4220,11 @@ def main(argv=None):
     ap.add_argument("--theme", choices=["dark", "light"],
                     default="dark",
                     help="poster theme (default: dark)")
+    ap.add_argument("--wrapped", action="store_true",
+                    help="year-in-review poster: twelve monthly "
+                         "buckets for one year (default: the "
+                         "current UTC year; combine with "
+                         "--year YYYY for another year)")
     ap.add_argument("--version", action="version",
                     version=f"repofresco {__version__}")
     args = ap.parse_args(argv)
@@ -4160,6 +4240,11 @@ def main(argv=None):
                  "current directory, or pass a repository path")
     if args.year is not None and not 1 <= args.year <= 9999:
         ap.error("--year must be between 1 and 9999")
+    if args.wrapped and args.year is None:
+        # Author dates are bucketed in UTC, so the default
+        # wrapped year is the current UTC year too.
+        args.year = datetime.datetime.now(
+            datetime.timezone.utc).year
     if args.title:
         # Bound argv work: the poster shows at most 44 columns.
         args.title = args.title[:1000]
@@ -4191,12 +4276,18 @@ def main(argv=None):
                 if not demo:
                     raise RepoFrescoError(
                         f"no demo commits in {args.year} "
-                        f"(demo data covers 2025)")
-                notes.append(f"year {args.year} only "
-                             f"(synthetic demo data)")
+                        f"(demo data covers 2025; "
+                        f"try --year 2025)")
+                notes.append(
+                    f"{args.year} wrapped "
+                    f"(synthetic demo data)" if args.wrapped
+                    else f"year {args.year} only "
+                         f"(synthetic demo data)")
             if args.year is None:
                 notes.append("synthetic demo data")
-            stats = compute_stats(demo)
+            stats = compute_stats(
+                demo,
+                wrapped_year=args.year if args.wrapped else None)
             title = (args.title or "").strip()
             if not _clean(title).strip():
                 title = "demo-repository"
@@ -4206,7 +4297,8 @@ def main(argv=None):
                     print(f"\rrepofresco: read {n:,} commits…",
                           end="", file=sys.stderr)
             stats = read_stats(repo, progress=progress,
-                               year=args.year)
+                               year=args.year,
+                               wrapped=args.wrapped)
             if sys.stderr.isatty() and stats["total"] >= 50000:
                 print("\r" + " " * 40 + "\r", end="",
                       file=sys.stderr)
@@ -4215,6 +4307,8 @@ def main(argv=None):
                 title = repo_title(repo)
             if args.year is not None:
                 notes.append(
+                    f"{args.year} wrapped (UTC author dates)"
+                    if args.wrapped else
                     f"year {args.year} only (UTC author dates)")
             shallow = stats.get("shallow")
             if shallow is None:

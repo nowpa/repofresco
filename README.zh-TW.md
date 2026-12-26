@@ -15,10 +15,13 @@ cd repofresco
 python3 repofresco.py --demo -o poster.svg
 python3 repofresco.py ~/code/my-project -o my-project.svg
 python3 repofresco.py ~/code/my-project --year 2025 --theme light -o poster.svg
+python3 repofresco.py ~/code/my-project --wrapped -o wrapped.svg
 ```
 
 `--year YYYY` 只畫 UTC 作者日期在該年的 commits（海報會標示）；
-`--theme light` 為淺色版。作者改名只認 HEAD 已提交的
+`--theme light` 為淺色版。`--wrapped` 為年度回顧海報：十二個月
+分桶（空月保留）、最忙月份，預設當年（UTC），可用
+`--wrapped --year 2025` 指定其他年份。作者改名只認 HEAD 已提交的
 `.mailmap`，未提交/被 ignore 的副本不會靜默改名；輸出覆寫
 其他 worktree 或 submodule 的 tracked 檔案會先警告。完整文件（計數口徑、已知限制、競品比較、安全模型）以英文版
 [README.md](README.md) 為準；本頁為摘要，如有出入以英文版為準。
