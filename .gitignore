@@ -17,3 +17,7 @@ my-project.svg
 release-notes.md
 
 .repofresco-*.tmp
+
+# Internal working notes, never published
+QUEUE.md
+!examples/self.svg

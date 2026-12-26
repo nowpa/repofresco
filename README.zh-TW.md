@@ -5,6 +5,15 @@
 
 ![RepoFresco demo 海報（合成範例資料）](examples/demo.svg)
 
+![動畫 demo：合成海報由深色主題淡入淺色主題](examples/demo.gif)
+
+![RepoFresco 自身 repo 的歷史海報（真實資料，由 RepoFresco 自己繪製）](examples/self.svg)
+
+*上圖為真實 dogfood 輸出：2026-12-26 以
+`python3 repofresco.py . -o examples/self.svg` 繪製本 repo；
+為快照，數字隨 repo 成長而變，於發布時重新產生，非每 commit 更新。
+demo 海報與 GIF 則為合成範例資料，非真實 repo。*
+
 零相依：Python 3.9+ 標準函式庫加 `git`。不上網、無 telemetry、
 唯讀讀取本機 repo，只寫你指定的輸出檔。Partial clone 缺物件時
 直接報錯，絕不偷偷連網抓取。
@@ -29,3 +38,16 @@ GitHub social preview 只接受 PNG/JPG/GIF，SVG 需先轉檔，方式見
 英文版說明。授權：MIT，見 [LICENSE](LICENSE)。
 
 > 隱私警告：海報含作者名、檔案路徑與日期，公開前請確認。
+
+GitHub Actions：tree 內有 composite `action.yml`，可用 git ref
+引用；Marketplace 上架文案與清單已備妥於
+[docs/marketplace.md](docs/marketplace.md)，尚未上架、不宣稱已上架。
+OpenSSF Scorecard workflow 已加入
+（`.github/workflows/scorecard.yml`），首次發布結果完成前不宣稱分數。
+無障礙說明見 [ACCESSIBILITY.md](ACCESSIBILITY.md)；安全政策見
+[SECURITY.md](SECURITY.md)。
+
+同作者其他專案：[CapOrClean](https://github.com/nowpa/cap-or-clean) ·
+[TriggerKiln](https://github.com/nowpa/triggerkiln) ·
+[GitGauntlet](https://github.com/nowpa/gitgauntlet) ·
+[GridGumshoe](https://github.com/nowpa/gridgumshoe)。

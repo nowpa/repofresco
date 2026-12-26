@@ -13,6 +13,15 @@ Reproduce it byte-for-byte with
 ![Animated demo: the synthetic poster in the dark theme fading
 to the light theme](examples/demo.gif)
 
+![RepoFresco's own repository history, painted by RepoFresco itself
+(real data, not synthetic)](examples/self.svg)
+
+*The poster above is real dogfood output: this repository painted
+by itself on 2026-12-26 (`python3 repofresco.py . -o
+examples/self.svg`). It is a snapshot — the numbers move as the
+repository grows, and it is regenerated at release time, not on
+every commit.*
+
 [![CI](https://github.com/nowpa/repofresco/actions/workflows/ci.yml/badge.svg)](https://github.com/nowpa/repofresco/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nowpa/repofresco)](https://github.com/nowpa/repofresco/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -76,7 +85,10 @@ repofresco ~/code/my-project -o my-project.svg
 ### In GitHub Actions
 
 The tree carries a composite `action.yml`, usable by git ref
-until a Marketplace listing is decided. Note the pin below
+until a Marketplace listing is decided (listing copy and the
+maintainer checklist are prepared in
+[docs/marketplace.md](docs/marketplace.md); not listed yet, and
+no listing is claimed). Note the pin below
 is a `main` commit containing unreleased work, not the
 v0.1.1 release, and it lags current `main`: it predates the
 `python-executable` input, the `poster` output, and audit

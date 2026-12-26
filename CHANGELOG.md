@@ -3,7 +3,15 @@
 ## Unreleased
 
 - Added an original `docs/social-preview.png` (1280x640) for the
-  repository social preview.
+  repository social preview, a real dogfood poster
+  (`examples/self.svg`, this repository painted by itself on
+  2026-12-26; snapshot, regenerated at release), Marketplace
+  listing preparation (`docs/marketplace.md`; prepared, not
+  listed), and an OpenSSF Scorecard workflow
+  (`.github/workflows/scorecard.yml`, SHA-pinned, publishes
+  results; no score claimed until its first published run).
+  Traditional Chinese README now embeds the demo GIF and the
+  self poster with alt text and synthetic-vs-real captions.
 
 Trust-boundary and counting-honesty hardening from twelve
 audit rounds, plus `--year`/`--theme`/`--wrapped`. Numbers on some posters will

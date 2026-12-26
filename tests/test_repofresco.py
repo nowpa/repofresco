@@ -1,5 +1,6 @@
 import datetime
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -2282,3 +2283,114 @@ class DocConsistency(unittest.TestCase):
         self.assertIn("opened directly", readme)
         self.assertNotIn("hovering a bar shows", readme)
         self.assertIn("--wrapped", readme)
+
+    def test_action_yml_marketplace_ready(self):
+        # docs/marketplace.md promises these stay true until
+        # listing day: Marketplace caps the description at
+        # 125 characters and branding icon/color come from
+        # fixed allowed sets.
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "action.yml"),
+                  encoding="utf-8") as fh:
+            action = fh.read()
+        desc = re.search(r"^description: (.+)$", action, re.M)
+        self.assertIsNotNone(desc)
+        self.assertLessEqual(len(desc.group(1)), 125)
+        self.assertRegex(action, r"(?m)^name: .+")
+        icon = re.search(r"(?m)^  icon: (\S+)$", action)
+        color = re.search(r"(?m)^  color: (\S+)$", action)
+        self.assertIn(icon.group(1), {
+            "activity", "airplay", "alert-circle", "align-justify",
+            "anchor", "aperture", "archive", "arrow-down-circle",
+            "arrow-down-left", "arrow-down-right", "arrow-down",
+            "arrow-left-circle", "arrow-left", "arrow-right-circle",
+            "arrow-right", "arrow-up-circle", "arrow-up-left",
+            "arrow-up-right", "arrow-up", "at-sign", "award", "bar-chart-2",
+            "bar-chart", "battery-charging", "battery", "bell-off",
+            "bell", "book-open", "book", "bookmark", "box", "briefcase",
+            "calendar", "camera-off", "camera", "cast", "check-circle",
+            "check-square", "check", "chevron-down", "chevron-left",
+            "chevron-right", "chevron-up", "chevrons-down",
+            "chevrons-left", "chevrons-right", "chevrons-up", "circle",
+            "clipboard", "clock", "cloud-drizzle", "cloud-lightning",
+            "cloud-off", "cloud-rain", "cloud-snow", "cloud",
+            "code", "command", "compass", "copy", "corner-down-left",
+            "corner-down-right", "corner-left-down", "corner-left-up",
+            "corner-right-down", "corner-right-up", "corner-up-left",
+            "corner-up-right", "cpu", "credit-card", "crop",
+            "crosshair", "database", "delete", "disc", "dollar-sign",
+            "download-cloud", "download", "droplet", "edit-2", "edit-3",
+            "edit", "external-link", "eye-off", "eye", "facebook",
+            "fast-forward", "feather", "file-minus", "file-plus",
+            "file-text", "file", "film", "filter", "flag", "folder-minus",
+            "folder-plus", "folder", "gift", "git-branch", "git-commit",
+            "git-merge", "git-pull-request", "globe", "grid",
+            "hard-drive", "hash", "headphones", "heart", "help-circle",
+            "home", "image", "inbox", "info", "instagram", "layers",
+            "layout", "life-buoy", "link-2", "link", "list", "loader",
+            "lock", "log-in", "log-out", "mail", "map-pin", "map",
+            "maximize-2", "maximize", "meh", "menu", "message-circle",
+            "message-square", "mic-off", "mic", "minimize-2", "minimize",
+            "minus-circle", "minus-square", "minus", "monitor", "moon",
+            "more-horizontal", "more-vertical", "move", "music",
+            "navigation-2", "navigation", "octagon", "package",
+            "paperclip", "pause-circle", "pause", "percent", "phone-call",
+            "phone-forwarded", "phone-incoming", "phone-missed",
+            "phone-off", "phone-outgoing", "phone", "pie-chart",
+            "play-circle", "play", "plus-circle", "plus-square", "plus",
+            "pocket", "power", "printer", "radio", "refresh-ccw",
+            "refresh-cw", "repeat", "rewind", "rotate-ccw", "rotate-cw",
+            "rss", "save", "scissors", "search", "send", "server",
+            "settings", "share-2", "share", "shield-off", "shield",
+            "shopping-bag", "shopping-cart", "shuffle", "sidebar",
+            "skip-back", "skip-forward", "slash", "sliders",
+            "smartphone", "smile", "speaker", "square", "star",
+            "stop-circle", "sun", "sunrise", "sunset", "tablet", "tag",
+            "target", "terminal", "thermometer", "thumbs-down",
+            "thumbs-up", "toggle-left", "toggle-right", "trash-2",
+            "trash", "trending-down", "trending-up", "triangle",
+            "truck", "tv", "twitch", "twitter", "type", "umbrella",
+            "underline", "unlock", "upload-cloud", "upload", "user-check",
+            "user-minus", "user-plus", "user-x", "user", "users",
+            "video-off", "video", "voicemail", "volume-1", "volume-2",
+            "volume-x", "volume", "watch", "wifi-off", "wifi", "wind",
+            "x-circle", "x-octagon", "x-square", "x", "youtube",
+            "zap-off", "zap", "zoom-in", "zoom-out"})
+        self.assertIn(color.group(1), {
+            "white", "yellow", "blue", "green", "orange", "red",
+            "purple", "gray-dark"})
+        with open(os.path.join(root, "docs", "marketplace.md"),
+                  encoding="utf-8") as fh:
+            listing = fh.read()
+        self.assertIn("prepared, not listed", listing)
+        self.assertIn(desc.group(1), " ".join(listing.split()))
+
+    def test_labels_scorecard_and_self_poster_docs(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        def read(rel):
+            with open(os.path.join(root, rel),
+                      encoding="utf-8") as fh:
+                return fh.read()
+        labels = read(os.path.join(".github", "labels.yml"))
+        names = re.findall(r"(?m)^- name: (.+)$", labels)
+        self.assertEqual(len(names), 17)
+        self.assertEqual(len(set(names)), 17)
+        colors = re.findall(r'(?m)^  color: "?([0-9a-f]{6})"?$',
+                            labels)
+        self.assertEqual(len(colors), 17)
+        scorecard = read(os.path.join(
+            ".github", "workflows", "scorecard.yml"))
+        self.assertRegex(
+            scorecard, r"ossf/scorecard-action@[0-9a-f]{40}")
+        self.assertIn("publish_results: true", scorecard)
+        # Real dogfood poster exists and both READMEs label
+        # synthetic vs real honestly, with alt text.
+        self.assertTrue(os.path.isfile(
+            os.path.join(root, "examples", "self.svg")))
+        readme = read("README.md")
+        self.assertIn("examples/self.svg", readme)
+        self.assertIn("real dogfood output", readme)
+        zh = read("README.zh-TW.md")
+        self.assertIn("examples/demo.gif", zh)
+        self.assertIn("examples/self.svg", zh)
+        self.assertIn("合成範例資料", zh)

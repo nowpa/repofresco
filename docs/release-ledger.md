@@ -69,17 +69,22 @@ contract (0/2), deterministic output, atomic writes, path
 safety, accessibility statement, `security.txt`, CITATION,
 social preview, zh-TW summary, examples in CI — is either in
 the tree or recorded as a dated queue item in the changelog.
-OpenSSF Scorecard: the workflow was tried and removed — this
-repository's Actions policy allows only GitHub-owned actions
-(`allowed_actions: selected`, `github_owned_allowed: true`),
-so `ossf/scorecard-action` fails at startup. Enabling it is a
-maintainer decision to allowlist `ossf/scorecard-action@*` in
-Settings → Actions; until then CodeQL + dependency review are
-the automated supply-chain checks. Deferred with reasons:
+OpenSSF Scorecard: the workflow was tried and removed while
+this repository's Actions policy allowed only GitHub-owned
+actions. On 2026-12-26 the maintainer allowlisted
+`ossf/scorecard-action@*` (the single pattern exception, SHA
+pinning still required) and `.github/workflows/scorecard.yml`
+was added back (pushes to `main`, weekly,
+branch-protection-rule changes, publishes results). No score
+is claimed until its first published run completes; CodeQL +
+dependency review remain the other automated supply-chain
+checks. Deferred with reasons:
 PyPI/Homebrew/Docker packaging and a
 published GitHub Action (account/commercial decisions for the
 maintainer; `action.yml` in the tree is usable via a git ref
-in the meantime), Discussions/Sponsor (enable when there are
+in the meantime, and Marketplace listing copy plus the
+maintainer checklist are prepared in `docs/marketplace.md` —
+prepared, not listed), Discussions/Sponsor (enable when there are
 users), fuzz/mutation/coverage gates (post-release hardening).
 
 Branch protection note: 7 required checks, strict, linear
@@ -133,7 +138,7 @@ XML fuzzing, theme auto/high-contrast, JSON/Markdown output,
 log-scale rhythm, version single-source-of-truth (with the
 Action-pin sixth sync item), README layering, path/compare
 views, bus factor. Long-term / maintainer decision: SLSA L3,
-Scorecard allowlist (nowpa Settings decision), Marketplace
+Marketplace
 listing, PNG export (zero-dependency conflict) — recorded,
 not stuffed into 0.2.0.
 

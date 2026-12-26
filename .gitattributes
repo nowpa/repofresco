@@ -7,3 +7,4 @@
 *.png binary
 *.zip binary
 *.gif binary
+QUEUE.md export-ignore
