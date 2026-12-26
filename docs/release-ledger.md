@@ -139,6 +139,21 @@ not stuffed into 0.2.0.
 
 Post-0.2.0 queue additions: --since/--until, --anonymize/mask/watermark (threat model first), north-star measurement.
 
+Friend-review queue additions (2026-12-26, deduplicated
+against the items above; generic truncation caveats and
+deferred PyPI packaging already recorded, not repeated):
+`--exclude-author` (exclude-author; semantics vs co-author
+counting and bot exclusion above to be defined first);
+SVG a11y automated assertions as a CI gate (SVG a11y
+自動斷言 CI gate: title/desc/role and contrast assertions
+run in CI, not manual-only checks); quantified truncation
+caveat (截斷 caveat 量化: state omitted counts/share and
+the affected scope in the caveat itself, beyond the partly
+done generic caveat); thin packaging evaluation — PEP 723
+(PEP723) inline metadata and/or pyproject — weighed
+against the single-file promise, distinct from the
+deferred full PyPI/Homebrew/Docker packaging decision.
+
 Performance note: local runs remain under 20-line
 contention (single CLI invocations ~10s locally vs seconds
 in CI; CI ubuntu 10-20s, windows 53-79s on earlier runs);
