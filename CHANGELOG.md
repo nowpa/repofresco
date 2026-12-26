@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Trust-boundary and counting-honesty hardening from eleven
+Trust-boundary and counting-honesty hardening from twelve
 audit rounds, plus `--year`/`--theme`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be
 **0.2.0** (features + counting/layout changes, pre-1.0 minor),
@@ -175,7 +175,18 @@ not 0.1.2; see docs/release-ledger.md.
   refreshed (gitinspector 2,524; GitHubPoster and CommitMotion
   added as direct neighbours).
 
-93 tests.
+- **Round 12:** CI rename/`.GIT` fixes and output/pseudo-ref/
+  FIFO honesty; Git LFS labelling restored to configured-or-
+  historical semantics — `filter=lfs` in HEAD or any earlier
+  `.gitattributes` warns even before a matching file or pointer
+  blob exists (an earlier Round-12 draft required a pointer and
+  broke CI), while inert `info/attributes`/`info/exclude`
+  patterns still do not caveat. Docs: the README Action pin's
+  lag is disclosed, and the release guard now also rejects a
+  pin >5 commits behind the tag and stale pre-release prose
+  (`will be`/`Next release`/unreleased-work wording).
+
+94 tests.
 
 ## 0.1.1 — 2026-12-25
 

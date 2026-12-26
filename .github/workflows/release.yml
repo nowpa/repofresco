@@ -91,6 +91,33 @@ jobs:
           if probe.returncode != 0:
               sys.exit("README Action pin is not an ancestor "
                        "of the tagged commit")
+          # A stale pin silently ships an old action.yml
+          # (missing inputs/outputs); bound the lag.
+          dist = subprocess.run(
+              ["git", "rev-list", "--count",
+               pin.group(1) + "..HEAD"],
+              capture_output=True, text=True)
+          if dist.returncode != 0 or int(dist.stdout) > 5:
+              sys.exit("README Action pin is more than 5 "
+                       "commits behind the tagged commit; "
+                       "repoint it at a CI-verified commit")
+          # Pre-release prose the six-place bump does not
+          # cover must not survive into the tagged tree.
+          ledger = pathlib.Path(
+              "docs/release-ledger.md").read_text(
+                  encoding="utf-8")
+          stale = [
+              ("README.md", readme,
+               "containing unreleased work"),
+              ("CHANGELOG.md", changelog,
+               f"This will be **{version}**"),
+              ("docs/release-ledger.md", ledger,
+               f"Next release is **{version}**"),
+          ]
+          for name, text, phrase in stale:
+              if phrase in text:
+                  sys.exit(f"{name} still says {phrase!r}; "
+                           "rewrite pre-release prose at bump")
           footer = f"""
 
           ## Install

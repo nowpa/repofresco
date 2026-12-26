@@ -3991,10 +3991,12 @@ def _attrs_use_lfs(content):
 
 
 def _lfs_configured(repo):
-    """True when HEAD's .gitattributes route files through Git
-    LFS. LFS pointer files are small text blobs, so numstat
-    counts their ~3 pointer lines instead of treating the
-    file as binary — the poster must say so."""
+    """True when LFS is configured at HEAD or was configured
+    historically, even if no matching file/pointer exists yet.
+    LFS pointer files are small text blobs, so numstat counts
+    their ~3 pointer lines instead of treating the file as
+    binary — the poster must say so whenever the configuration
+    is (or was) present, not only once a pointer is seen."""
     state, listing = _git_query(
         repo, "ls-tree", "-r", "--name-only", "-z", "HEAD")
     if state != "ok":
@@ -4024,49 +4026,11 @@ def _lfs_configured(repo):
             values = fields[2::3]
             if "lfs" in values:
                 return True
-            if values:
-                state2, pointer = _git_query(
-                    repo, "log", "--format=%H", "-1",
-                    "-S", "git-lfs.github.com/spec/v1",
-                    "--no-ext-diff", "--no-textconv")
-                if state2 != "ok":
-                    return None
-                return bool(pointer)
+            # No HEAD path currently resolves to filter=lfs
+            # (e.g. *.bin configured before any .bin exists):
+            # fall through — configuration alone still warns.
     if contents and _attrs_use_lfs("\n".join(contents)):
-        # Pre-configured LFS with no matching file ever is
-        # inert; warn only when a HEAD path matches an LFS
-        # pattern or a pointer blob exists in history.
-        import fnmatch
-        patterns = []
-        final = {}
-        for line in "\n".join(contents).splitlines():
-            tokens = line.split()
-            if len(tokens) < 2 or \
-                    tokens[0].startswith("#"):
-                continue
-            for token in tokens[1:]:
-                if token == "filter=lfs":
-                    final[tokens[0]] = True
-                elif token in ("-filter", "!filter") or \
-                        token.startswith("filter="):
-                    final[tokens[0]] = False
-        patterns = [pat for pat, on in final.items() if on]
-        head_paths = [x for x in listing.split("\x00") if x]
-        for pattern in patterns:
-            pat = pattern.lstrip("/")
-            for path in head_paths:
-                if fnmatch.fnmatch(path, pat) or \
-                        fnmatch.fnmatch(
-                            os.path.basename(path), pat) or \
-                        fnmatch.fnmatch(path, "*/" + pat):
-                    return True
-        state, pointer = _git_query(
-            repo, "log", "--format=%H", "-1",
-            "-S", "git-lfs.github.com/spec/v1",
-            "--no-ext-diff", "--no-textconv")
-        if state != "ok":
-            return None
-        return bool(pointer)
+        return True
     if len(attrs) > 20:
         return None  # unchecked remainder: fail closed
     # LFS may have been configured historically and removed at
@@ -4096,15 +4060,9 @@ def _lfs_configured(repo):
                 repo, "show", f"{sha}:{path}")
             if state == "ok" and content and \
                     _attrs_use_lfs(content):
-                # Historical config alone is inert without
-                # a pointer blob somewhere in history.
-                state2, pointer = _git_query(
-                    repo, "log", "--format=%H", "-1",
-                    "-S", "git-lfs.github.com/spec/v1",
-                    "--no-ext-diff", "--no-textconv")
-                if state2 != "ok":
-                    return None
-                return bool(pointer)
+                # Historical configuration warns even with no
+                # pointer blob: older counts may be pointers.
+                return True
     return None if len(hit_list) > 20 else False
 
 

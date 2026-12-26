@@ -2076,7 +2076,7 @@ class AuditRound11(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn("not a regular file", proc.stderr)
 
-    def test_inert_lfs_and_info_files_do_not_caveat(self):
+    def test_configured_lfs_warns_inert_info_files_do_not(self):
         with tempfile.TemporaryDirectory() as td:
             env = self.env()
             repo = os.path.join(td, "repo")
@@ -2096,7 +2096,9 @@ class AuditRound11(unittest.TestCase):
             out = os.path.join(td, "p.svg")
             proc = self.run_cli(repo, "-o", out)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertNotIn("Git LFS", proc.stderr)
+            # Configured LFS warns even before any *.bin or
+            # pointer exists; inert info files stay silent.
+            self.assertIn("Git LFS", proc.stderr)
             self.assertNotIn("info/attributes", proc.stderr)
             self.assertNotIn("info/exclude", proc.stderr)
             # Must-flag: patterns that actually bite.
@@ -2146,3 +2148,29 @@ class AuditRound11(unittest.TestCase):
                 self.assertTrue(
                     "not a regular file" in proc.stderr
                     or ".gitattributes" in proc.stderr)
+
+
+class DocConsistency(unittest.TestCase):
+    def test_docs_agree_on_rounds_pin_and_bump_guard(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        def read(rel):
+            with open(os.path.join(root, rel),
+                      encoding="utf-8") as fh:
+                return fh.read()
+        changelog = read("CHANGELOG.md")
+        self.assertIn("twelve\naudit rounds", changelog)
+        self.assertIn("**Round 12:**", changelog)
+        self.assertNotIn("eleven", changelog)
+        readme = read("README.md")
+        # Pin lag is disclosed until it is repointed at a
+        # CI-verified commit; the guard bounds the lag.
+        self.assertIn("lags current `main`", readme)
+        self.assertIn("python-executable", readme)
+        release = read(os.path.join(
+            ".github", "workflows", "release.yml"))
+        self.assertIn("more than 5", release)
+        self.assertIn("containing unreleased work", release)
+        self.assertIn("Next release is", release)
+        ledger = read(os.path.join(
+            "docs", "release-ledger.md"))
+        self.assertIn("pre-release prose", ledger)

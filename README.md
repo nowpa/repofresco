@@ -78,8 +78,12 @@ repofresco ~/code/my-project -o my-project.svg
 The tree carries a composite `action.yml`, usable by git ref
 until a Marketplace listing is decided. Note the pin below
 is a `main` commit containing unreleased work, not the
-v0.1.1 release; at the next release it is repointed at the
-release tag's commit:
+v0.1.1 release, and it lags current `main`: it predates the
+`python-executable` input, the `poster` output, and audit
+rounds 9-12, so do not rely on those through this pin. It is
+repointed at a CI-verified commit at the next release (the
+release workflow rejects a pin more than 5 commits behind
+the tagged tree):
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -192,8 +196,9 @@ seconds to read (one budget for the whole run).
   typechange counts the file side's lines; a pure submodule
   pointer bump counts as a hotspot touch with 0 lines. Git LFS
   pointer files are small text blobs, so they count as ~3
-  pointer lines (labelled when LFS is configured), not as
-  binary. Generated, vendored,
+  pointer lines (labelled when LFS is or was configured,
+  even before any matching file exists), not as binary.
+  Generated, vendored,
   and lock files are counted like any other file — nothing is
   excluded by `.gitattributes` linguist markers. A mode-only
   change still counts as touching the file.
@@ -330,7 +335,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 93 tests
+python3 -m unittest discover -s tests   # 94 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 

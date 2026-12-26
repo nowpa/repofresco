@@ -32,8 +32,14 @@ heading/date, (3) README test count + single-file curl pin,
 (4) the bug-report form placeholder, (5) `CITATION.cff`
 version/date-released, and (6) the README Action example pin,
 updated to the release tag's commit SHA in a follow-up commit
-(the release workflow guards that it is a full SHA; the pin
-in the tagged tree itself is the previous verified commit).
+(the release workflow guards that it is a full SHA, an
+ancestor, and at most 5 commits behind the tagged tree; the
+pin in the tagged tree itself is the previous verified
+commit). The bump also rewrites the pre-release prose the
+six places do not cover — README's unreleased-work pin note,
+CHANGELOG's "This will be **0.2.0**", and this ledger's
+"Next release is **0.2.0**" — and the release workflow
+rejects the tag if any of that wording survives.
 Until that day the six intentionally read as the latest
 release (0.1.1 / dev0), not as a half-bumped 0.2.0. Release
 date is the coordinator's call (one project per day across
