@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added an original `docs/social-preview.png` (1280x640) for the
+  repository social preview.
+
 Trust-boundary and counting-honesty hardening from twelve
 audit rounds, plus `--year`/`--theme`/`--wrapped`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be
