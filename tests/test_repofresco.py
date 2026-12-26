@@ -1498,3 +1498,496 @@ class AuditRound10(unittest.TestCase):
                          "9999-12-31")
         self.assertEqual(str(rf._parse_date("0000000000000000001")),
                          "1970-01-01")
+
+
+class AuditRound11(unittest.TestCase):
+    """Round-11 A/B/C tickets: ignored mailmap, core.bare,
+    other-worktree/submodule output, evil gitlink/newline,
+    DAG rename/rename, deinit submodule, -diff label."""
+
+    def run_cli(self, *args, cwd=None):
+        return subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..",
+                          "repofresco.py"), *args],
+            capture_output=True, text=True, cwd=cwd)
+
+    def env(self):
+        return dict(os.environ, GIT_AUTHOR_NAME="Ada",
+                    GIT_AUTHOR_EMAIL="ada@example.com",
+                    GIT_COMMITTER_NAME="Ada",
+                    GIT_COMMITTER_EMAIL="ada@example.com")
+
+    def git(self, td, env, *args):
+        subprocess.run(["git", "-C", td, *args], check=True,
+                       env=env, capture_output=True, text=True)
+
+    def make_repo(self, td, env=None):
+        env = env or self.env()
+        subprocess.run(["git", "init", "-q", "-b", "main", td],
+                       check=True, env=env)
+        return env
+
+    def commit(self, td, env, name, content, msg):
+        path = os.path.join(td, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        self.git(td, env, "add", "-A")
+        self.git(td, env, "commit", "-qm", msg)
+
+    def test_dag_rename_rename_nul_author_and_caps(self):
+        def mk(files, renames=()):
+            return {"sha": "x", "author": "Ada", "email": "",
+                    "date": datetime.date(2025, 1, 6),
+                    "subject": "", "files": list(files),
+                    "renames": list(renames), "added": 1,
+                    "deleted": 0}
+        # a->b on one branch, a->c on the other, merge keeps
+        # b: ancestor touches belong to b, either walk order.
+        for order in (
+                [mk(["b.txt"], [("a.txt", "b.txt")]),
+                 mk(["c.txt"], [("a.txt", "c.txt")]),
+                 mk(["a.txt"])],
+                [mk(["c.txt"], [("a.txt", "c.txt")]),
+                 mk(["b.txt"], [("a.txt", "b.txt")]),
+                 mk(["a.txt"])]):
+            stats = rf.compute_stats(
+                order, head_paths=frozenset({"b.txt"}))
+            self.assertEqual(dict(stats["hotspots"]),
+                             {"b.txt": 2, "c.txt": 1})
+        # NUL in a crafted author name must not drop/shift.
+        text = SEP.join(["a" * 40, "Ad\x00a", "ada@x",
+                         "1735689600", "\n1\t0\tf.txt", ""]) + SEP
+        commits = rf.parse_log(text)
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(commits[0]["files"], ["f.txt"])
+        # Aux lists share a byte budget, not just a count cap.
+        entries = []
+        for i in range(300):
+            path = f"dir{i}/" + "x" * 40000
+            entries.append(
+                f":000000 100644 0000000 1111111 A{SEP}{path}{SEP}")
+        text = (SEP.join(["b" * 40, "Ada", "ada@x",
+                          "1735689600"]) + SEP + "\n"
+                + "".join(entries) + SEP)
+        commit = rf.parse_log(text)[0]
+        self.assertTrue(commit["files_truncated"])
+        self.assertLessEqual(
+            sum(len(p) for p in commit["added_files"]),
+            8 * 1024 * 1024)
+
+    def test_desc_zalgo_and_shlex_quote(self):
+        stats = rf.compute_stats(rf.demo_commits())
+        svg = rf.render_svg("t", stats,
+                            note="x" * 5000 + "ENDMARKER")
+        self.assertIn("ENDMARKER", svg.split("</desc>")[0])
+        self.assertLessEqual(len(rf._clean("a" + "\u0301" * 1000)),
+                             5)
+        exc = rf._classify_log_failure(
+            "/tmp/a b;rm", "fatal: unable to read 0123\n")
+        self.assertIn("'/tmp/a b;rm'", str(exc))
+
+    def test_ignored_mailmap_attrs_and_core_bare(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = os.path.join(td, "repo")
+            env = self.make_repo(repo)
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            self.commit(repo, env, ".gitignore",
+                        ".mailmap\n.gitattributes\n", "ignore")
+            with open(os.path.join(repo, ".mailmap"), "w") as fh:
+                fh.write("Renamed <ada@example.com> "
+                         "Ada <ada@example.com>\n")
+            with open(os.path.join(repo, ".gitattributes"),
+                      "w") as fh:
+                fh.write("f.txt binary\n")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                svg = fh.read()
+            self.assertNotIn("Renamed", svg)
+            self.assertIn("ignored .gitattributes", proc.stderr)
+            # Must-stay-clean: ignored mailmap alone is inert.
+            os.unlink(os.path.join(repo, ".gitattributes"))
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            # core.bare=true must not hide dirty work.
+            with open(os.path.join(repo, "f.txt"), "w") as fh:
+                fh.write("dirty\n")
+            self.git(repo, env, "config", "core.bare", "true")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("uncommitted changes", proc.stderr)
+            self.assertIn("core.bare", proc.stderr)
+
+    def test_output_other_worktree_submodule_slash_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            sub = os.path.join(td, "subsrc")
+            self.make_repo(sub, env)
+            self.commit(sub, env, "s.txt", "s\n", "sub")
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            self.git(repo, env, "-c", "protocol.file.allow=always",
+                     "submodule", "add", "-q", sub, "sub")
+            self.git(repo, env, "commit", "-qm", "addsub")
+            wt = os.path.join(td, "wt")
+            self.git(repo, env, "worktree", "add", "-q", wt)
+            # Tracked in another worktree / in a submodule.
+            for target in (os.path.join(wt, "f.txt"),
+                           os.path.join(repo, "sub", "s.txt")):
+                proc = self.run_cli(repo, "-o", target)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("tracked by git", proc.stderr)
+            # Trailing slash refuses instead of overwriting.
+            poster = os.path.join(td, "poster.svg")
+            with open(poster, "w") as fh:
+                fh.write("old")
+            proc = self.run_cli(repo, "-o", poster + "/")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("ends with a slash", proc.stderr)
+            with open(poster) as fh:
+                self.assertEqual(fh.read(), "old")
+            # .GIT is the pointer on case-insensitive systems;
+            # on case-sensitive ones it is an ordinary file.
+            proc = self.run_cli(
+                repo, "-o", os.path.join(repo, ".GIT"))
+            if os.name == "nt" or \
+                    sys.platform.startswith("darwin"):
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn(".git pointer", proc.stderr)
+            else:
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            proc = self.run_cli(
+                repo, "-o", os.path.join(repo, ".git"))
+            self.assertEqual(proc.returncode, 2)
+            # Ordinary .git file and dangling symlink are fine.
+            ordinary = os.path.join(td, "plain", ".git")
+            os.makedirs(os.path.dirname(ordinary))
+            proc = self.run_cli("--demo", "-o", ordinary)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            target = os.path.join(td, "target.svg")
+            link = os.path.join(td, "link.svg")
+            try:
+                os.symlink(target, link)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            proc = self.run_cli("--demo", "-o", link)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(os.path.isfile(target))
+
+    def test_deinit_submodule_tab_and_empty_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            sub = os.path.join(td, "subsrc")
+            self.make_repo(sub, env)
+            self.commit(sub, env, "s.txt", "s\n", "sub")
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            self.git(repo, env, "-c", "protocol.file.allow=always",
+                     "submodule", "add", "-q", sub, "sub")
+            names = ["sub"]
+            if os.name != "nt":
+                self.git(repo, env, "-c",
+                         "protocol.file.allow=always",
+                         "submodule", "add", "-q", sub,
+                         "sub\tname")
+                names.append("sub\tname")
+            self.git(repo, env, "commit", "-qm", "addsubs")
+            out = os.path.join(td, "p.svg")
+            # Must-stay-clean: initialized submodule paints.
+            proc = self.run_cli(os.path.join(repo, "sub"),
+                                "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for name in names:
+                self.git(repo, env, "submodule", "deinit", "-q",
+                         "-f", "--", name)
+                proc = self.run_cli(os.path.join(repo, name),
+                                    "-o", out)
+                self.assertEqual(proc.returncode, 2, name)
+                self.assertIn("not initialized", proc.stderr)
+            # Empty .git inside a deinit submodule still refuses.
+            os.makedirs(os.path.join(repo, "sub", ".git"),
+                        exist_ok=True)
+            proc = self.run_cli(os.path.join(repo, "sub"),
+                                "-o", out)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("not initialized", proc.stderr)
+
+    def test_evil_gitlink_newline_and_clamped_year(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            sub = os.path.join(td, "subsrc")
+            self.make_repo(sub, env)
+            self.commit(sub, env, "s.txt", "s\n", "s1")
+            self.commit(sub, env, "s.txt", "s\ns2\n", "s2")
+            s2 = subprocess.run(
+                ["git", "-C", sub, "rev-parse", "HEAD"],
+                check=True, capture_output=True,
+                text=True).stdout.strip()
+            self.commit(sub, env, "s.txt", "s\ns2\ns3\n", "s3")
+            s3 = subprocess.run(
+                ["git", "-C", sub, "rev-parse", "HEAD"],
+                check=True, capture_output=True,
+                text=True).stdout.strip()
+            self.git(sub, env, "checkout", "-q", "HEAD~2")
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "base")
+            if os.name != "nt":
+                self.commit(repo, env, "nl\nname.txt", "x\n",
+                            "nl")
+            self.git(repo, env, "-c", "protocol.file.allow=always",
+                     "submodule", "add", "-q", sub, "sub")
+            self.git(repo, env, "commit", "-qm", "addsub")
+            self.git(repo, env, "checkout", "-qb", "side")
+            self.git(os.path.join(repo, "sub"), env,
+                     "checkout", "-q", s2)
+            self.commit(repo, env, "g.txt", "g\n", "side")
+            self.git(repo, env, "checkout", "-q", "main")
+            self.commit(repo, env, "h.txt", "h\n", "main2")
+            self.git(repo, env, "merge", "-q", "--no-commit",
+                     "side")
+            self.git(os.path.join(repo, "sub"), env,
+                     "checkout", "-q", s3)
+            with open(os.path.join(repo, "f.txt"), "a") as fh:
+                fh.write("evil\n")
+            if os.name != "nt":
+                with open(os.path.join(repo, "nl\nname.txt"),
+                          "a") as fh:
+                    fh.write("evil2\n")
+            self.git(repo, env, "add", "-A")
+            merge_env = dict(
+                env, GIT_AUTHOR_DATE="@999999999999 +0000",
+                GIT_COMMITTER_DATE="@999999999999 +0000")
+            self.git(repo, merge_env, "commit", "-qm", "evil")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                svg = fh.read()
+            # Gitlink evil bump is 0 lines; newline file's
+            # evil line counts and its hotspot survives.
+            if os.name != "nt":
+                self.assertIn("nl name.txt", svg)
+            self.assertIn("−0", svg)
+            # Clamped evil extras must not leak into 9999.
+            proc = self.run_cli(repo, "--year", "9999",
+                                "-o", out)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("no commits", proc.stderr)
+
+    def test_diff_disabled_label_and_binary_clean(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, ".gitattributes",
+                        "*.txt -diff\n", "attrs")
+            self.commit(repo, env, "f.txt", "a\nb\n", "text")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("-diff", proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                self.assertIn("binary or -diff", fh.read())
+            repo2 = os.path.join(td, "repo2")
+            self.make_repo(repo2, env)
+            with open(os.path.join(repo2, "b.bin"), "wb") as fh:
+                fh.write(b"\x00\x01\x02")
+            self.git(repo2, env, "add", "-A")
+            self.git(repo2, env, "commit", "-qm", "bin")
+            proc = self.run_cli(repo2, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("binary file", proc.stderr)
+            self.assertNotIn("-diff", proc.stderr)
+
+    def test_demo_gif_and_social_preview_guards(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "examples", "demo.gif"),
+                  "rb") as fh:
+            gif = fh.read()
+        self.assertTrue(gif.startswith(b"GIF89a"))
+        self.assertEqual(
+            (int.from_bytes(gif[6:8], "little"),
+             int.from_bytes(gif[8:10], "little")), (640, 336))
+        self.assertTrue(gif.endswith(b"\x3b"))
+        self.assertGreater(len(gif), 10000)
+        # Count image descriptors by walking GIF blocks, and
+        # keep the count in sync with the regeneration script.
+        frames, i = 0, 13
+        if gif[10] & 0x80:
+            i += 3 * (2 ** ((gif[10] & 0x07) + 1))
+        while i < len(gif) and gif[i] != 0x3B:
+            if gif[i] == 0x21:  # extension: label + sub-blocks
+                i += 2
+                while gif[i]:
+                    i += 1 + gif[i]
+                i += 1
+            elif gif[i] == 0x2C:  # image descriptor
+                frames += 1
+                packed = gif[i + 9]
+                i += 10
+                if packed & 0x80:
+                    i += 3 * (2 ** ((packed & 0x07) + 1))
+                i += 1  # LZW minimum code size
+                while gif[i]:
+                    i += 1 + gif[i]
+                i += 1
+            else:
+                self.fail(f"bad GIF block {gif[i]:#x} at {i}")
+        self.assertEqual(frames, 25)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "make_demo_gif",
+            os.path.join(root, "examples", "make_demo_gif.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.FRAME_COUNT, frames)
+        self.assertEqual(len(module.frame_alphas()), frames)
+        with open(os.path.join(root, "examples",
+                               "social-preview.png"),
+                  "rb") as fh:
+            png = fh.read()
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(
+            (int.from_bytes(png[16:20], "big"),
+             int.from_bytes(png[20:24], "big")), (1280, 640))
+        self.assertTrue(os.path.isfile(
+            os.path.join(root, "examples", "make_demo_gif.py")))
+
+    def test_submodule_skip_output_and_driver_names(self):
+        # Driver names like c++ must pin, not fail closed.
+        listing = "filter.c++.clean evil\nfilter.c++.smudge evil\n"
+        with mock.patch.object(
+                rf, "_git_query_rc",
+                return_value=("ok", listing, 0)):
+            self.assertEqual(
+                rf._filter_driver_pins("."),
+                ["filter.c++.clean=cat",
+                 "filter.c++.smudge=cat"])
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            sub = os.path.join(td, "subsrc")
+            self.make_repo(sub, env)
+            self.commit(sub, env, "s.txt", "s\n", "sub")
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            self.git(repo, env, "-c", "protocol.file.allow=always",
+                     "submodule", "add", "-q", sub, "sub")
+            self.git(repo, env, "commit", "-qm", "addsub")
+            out = os.path.join(td, "p.svg")
+            # Existing untracked output inside the submodule
+            # is not uncommitted work on rerun.
+            sub_out = os.path.join(repo, "sub", "poster.svg")
+            proc = self.run_cli(repo, "-o", sub_out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            proc = self.run_cli(repo, "-o", sub_out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("uncommitted changes", proc.stderr)
+            os.unlink(sub_out)
+            # Skip-worktree in a submodule is its own caveat,
+            # not "uncommitted changes".
+            self.git(os.path.join(repo, "sub"), env,
+                     "update-index", "--skip-worktree", "s.txt")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("skip-worktree", proc.stderr)
+            self.assertNotIn("uncommitted changes are not",
+                             proc.stderr)
+
+    def test_shallow_merge_roots_and_fake_git_fixture(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "base")
+            self.git(repo, env, "checkout", "-qb", "side")
+            self.commit(repo, env, "g.txt", "g\n", "side")
+            self.git(repo, env, "checkout", "-q", "main")
+            self.commit(repo, env, "h.txt", "h\n", "main2")
+            self.git(repo, env, "merge", "-q", "-m", "merge",
+                     "side")
+            shallow = os.path.join(td, "shallow")
+            subprocess.run(
+                ["git", "clone", "-q", "--depth", "1",
+                 "file://" + repo, shallow],
+                check=True, env=env)
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(shallow, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("shallow", proc.stderr)
+            self.assertNotIn("root commits", proc.stderr)
+            # Tracked fake-git fixture: output inside it is
+            # allowed (tracked-file warning still applies).
+            fixture = os.path.join(repo, "fixture")
+            os.makedirs(os.path.join(fixture, "objects"))
+            os.makedirs(os.path.join(fixture, "refs"))
+            for name in ("HEAD", "config", "poster.svg"):
+                with open(os.path.join(fixture, name), "w") as fh:
+                    fh.write("fixture\n")
+            self.git(repo, env, "add", "-A")
+            self.git(repo, env, "commit", "-qm", "fixture")
+            proc = self.run_cli(
+                repo, "-o", os.path.join(fixture, "poster.svg"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("tracked by git", proc.stderr)
+
+    def test_clean_filter_crlf_sparse_lfs_notes_info(self):
+        # LFS overridden later for the same pattern is off.
+        self.assertFalse(rf._attrs_use_lfs(
+            "*.bin filter=lfs\n*.bin -filter\n"))
+        self.assertTrue(rf._attrs_use_lfs("*.bin filter=lfs\n"))
+        self.assertFalse(rf._attrs_diff_disabled(
+            "*.txt -diff\n*.txt diff\n"))
+        self.assertTrue(rf._attrs_diff_disabled(
+            "*.txt -diff\n"))
+        # Trailing comments are invalid attribute names; git
+        # ignores the whole line, and so does the label.
+        self.assertFalse(rf._attrs_diff_disabled(
+            "*.txt text # -diff\n"))
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, ".gitattributes",
+                        "*.txt text\n", "attrs")
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            # CRLF worktree copy of the LF attrs blob is clean.
+            with open(os.path.join(repo, ".gitattributes"),
+                      "wb") as fh:
+                fh.write(b"*.txt text\r\n")
+            # Comment-only info files and an empty notes ref
+            # are harmless; a comment-only excludesFile too.
+            git_dir = os.path.join(repo, ".git")
+            with open(os.path.join(git_dir, "info",
+                                   "attributes"), "w") as fh:
+                fh.write("# nothing here\n")
+            empty_tree = subprocess.run(
+                ["git", "-C", repo, "mktree"],
+                input="", check=True, capture_output=True,
+                text=True, env=env).stdout.strip()
+            note_commit = subprocess.run(
+                ["git", "-C", repo, "commit-tree", empty_tree,
+                 "-m", "empty notes"],
+                check=True, capture_output=True, text=True,
+                env=env).stdout.strip()
+            self.git(repo, env, "update-ref",
+                     "refs/notes/commits", note_commit)
+            excludes = os.path.join(td, "excludes")
+            with open(excludes, "w") as fh:
+                fh.write("# empty\n")
+            self.git(repo, env, "config", "core.excludesFile",
+                     excludes)
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("git notes", proc.stderr)
+            self.assertNotIn("info/attributes", proc.stderr)
+            self.assertNotIn("excludesfile", proc.stderr)
+            self.assertNotIn(".gitattributes may", proc.stderr)

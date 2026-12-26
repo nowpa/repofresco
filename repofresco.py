@@ -20,6 +20,7 @@ import html
 import os
 import queue
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -122,6 +123,13 @@ _GIT_CONFIG = [
     "core.deltaBaseCacheLimit=256m",
     "protocol.ext.allow=never",
     "status.ignoreSubmodules=none",
+    "status.showUntrackedFiles=all",
+    # Stat-cache shortcuts in repo config must not hide a
+    # same-size/same-mtime edit from the dirty check.
+    "core.checkStat=default",
+    "core.trustctime=true",
+    "index.skipHash=false",
+    "diff.noprefix=false",
 ]
 
 
@@ -387,8 +395,13 @@ def _parse_tokens(tokens):
 
     def next_token():
         if pending:
-            return pending.pop()
+            return pending.pop(0)
         return next(it, None)
+
+    def entry_like(token):
+        return token is None or token == "" or \
+            token.startswith("\n") or token.startswith(":") or \
+            re.match(r"(-|\d+)\t(-|\d+)\t", token) is not None
 
     while True:
         sha = next_token()
@@ -397,17 +410,60 @@ def _parse_tokens(tokens):
         sha = sha.strip()
         if not sha:
             continue
-        author = next_token()
-        email = next_token()
-        date_s = next_token()
-        if author is None or email is None or date_s is None:
+        # A crafted author name containing NUL splits into
+        # extra tokens and would shift email/date, dropping
+        # the commit. Resync on the timestamp token that is
+        # followed by a diff entry (or the empty terminator):
+        # everything before the email is the author name.
+        header = [next_token(), next_token(), next_token()]
+        if any(token is None for token in header):
             return
+        peek = next_token()
+        if re.fullmatch(r"-?\d+", header[2].strip()) and \
+                entry_like(peek):
+            author, email, date_s = header
+            if peek is not None:
+                pending.append(peek)
+        else:
+            buffer = header + ([peek] if peek is not None
+                               else [])
+            author = email = date_s = None
+            while len(buffer) < 18:
+                if len(buffer) >= 4 and re.fullmatch(
+                        r"-?\d+", buffer[-2].strip()) and \
+                        entry_like(buffer[-1]):
+                    author = "\x00".join(buffer[:-3])
+                    email, date_s = buffer[-3], buffer[-2]
+                    pending.append(buffer[-1])
+                    break
+                token = next_token()
+                if token is None:
+                    break
+                buffer.append(token)
+            if author is None:
+                if len(buffer) < 3:
+                    return
+                author, email, date_s = buffer[:3]
+                pending.extend(buffer[3:])
         date = _parse_date(date_s)
         files, renames, added, deleted, binary = [], [], 0, 0, 0
         gitlinks = set()
         added_files, deleted_files, copies = [], [], []
         files_truncated = False
         files_bytes = [0]
+        # added/deleted/rename/copy/gitlink lists share one
+        # byte budget: a count cap alone lets 200,000 paths
+        # of 64 KiB each hold ~120 MB for one commit.
+        aux_bytes = [0]
+
+        def aux_append(lst, item, size):
+            nonlocal files_truncated
+            if len(lst) < 200000 and \
+                    aux_bytes[0] + size <= 8 * 1024 * 1024:
+                lst.append(item)
+                aux_bytes[0] += size
+            else:
+                files_truncated = True
         first_entry = True
         while True:
             entry = next_token()
@@ -431,15 +487,17 @@ def _parse_tokens(tokens):
                     raw_new = next_token()
                     if raw_path and raw_new:
                         if status[:1] == "C":
-                            copies.append((raw_path, raw_new))
+                            aux_append(
+                                copies, (raw_path, raw_new),
+                                len(raw_path) + len(raw_new))
                     raw_path = raw_new
                 elif raw_path and status:
-                    if status[:1] == "A" and \
-                            len(added_files) < 200000:
-                        added_files.append(raw_path)
-                    elif status[:1] == "D" and \
-                            len(deleted_files) < 200000:
-                        deleted_files.append(raw_path)
+                    if status[:1] == "A":
+                        aux_append(added_files, raw_path,
+                                   len(raw_path))
+                    elif status[:1] == "D":
+                        aux_append(deleted_files, raw_path,
+                                   len(raw_path))
                 if raw_path and "160000" in modes and \
                         not (len(modes) == 2
                              and modes.count("160000") == 1
@@ -448,7 +506,13 @@ def _parse_tokens(tokens):
                     # lines. A gitlink<->file typechange counts
                     # the file side's lines instead of
                     # swallowing them.
-                    gitlinks.add(raw_path)
+                    if raw_path not in gitlinks:
+                        if aux_bytes[0] + len(raw_path) <= \
+                                8 * 1024 * 1024:
+                            gitlinks.add(raw_path)
+                            aux_bytes[0] += len(raw_path)
+                        else:
+                            files_truncated = True
                 continue
             parts = entry.split("\t", 2)
             if len(parts) < 3:
@@ -460,9 +524,9 @@ def _parse_tokens(tokens):
                 if old is None or new is None:
                     break
                 path = new
-                if old and new and (old, new) not in copies \
-                        and len(renames) < 200000:
-                    renames.append((old, new))
+                if old and new and (old, new) not in copies:
+                    aux_append(renames, (old, new),
+                               len(old) + len(new))
             # Real git counts fit easily; the length guard keeps a
             # crafted stream from building a giant int.
             if path in gitlinks:
@@ -476,7 +540,8 @@ def _parse_tokens(tokens):
                     deleted += int(d)
             if path:
                 if len(files) < 200000 and \
-                        files_bytes[0] < 8 * 1024 * 1024:
+                        files_bytes[0] + len(path) <= \
+                        8 * 1024 * 1024:
                     files.append(path)
                     files_bytes[0] += len(path)
                 else:
@@ -725,15 +790,110 @@ def stash_present(repo):
 def root_commit_count(repo):
     """Number of root commits in HEAD's history, or None when
     the query fails. Multiple roots (merged orphan histories)
-    are legitimate but worth labelling."""
-    state, out = _git_query(repo, "rev-list", "--count",
+    are legitimate but worth labelling. In a shallow clone
+    the boundary commits look like roots; they are excluded,
+    or every shallow merge would read as orphan histories."""
+    state, out = _git_query(repo, "rev-list",
                             "--max-parents=0", "HEAD")
     if state != "ok":
         return None
+    roots = [line.strip() for line in (out or "").splitlines()
+             if line.strip()]
+    if is_shallow(repo):
+        boundary = shallow_shas(repo)
+        if boundary is None:
+            return None
+        roots = [sha for sha in roots if sha not in boundary]
+        # The true root may be beyond the boundary; report
+        # at most the visible non-boundary roots, and never
+        # claim orphan histories from truncation alone.
+        return len(roots) if roots else 1
+    return len(roots)
+
+
+
+def _worktree_guess(repo):
+    """Nearest ancestor (including `repo`) holding a `.git`
+    entry, or None. Repo config can hide the real worktree
+    (`core.bare=true` in a normal checkout makes
+    `--show-toplevel` fail and the dirty check read clean), so
+    several checks need the on-disk layout as a fallback.
+    Passing the `.git` directory itself guesses its parent."""
     try:
-        return int(out)
-    except (TypeError, ValueError):
+        cur = os.path.abspath(repo)
+    except (OSError, ValueError):
         return None
+    if os.path.basename(cur) == ".git" and \
+            os.path.isdir(cur):
+        return os.path.dirname(cur)
+    while True:
+        if os.path.lexists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _head_mailmap(repo):
+    """True only when HEAD commits a regular `.mailmap` blob.
+    Otherwise the log pass must not consult any mailmap at all:
+    git otherwise falls back to an uncommitted (even ignored)
+    worktree `.mailmap` and silently renames authors — and a
+    FIFO there hangs the run. `%aN` always applies mailmap, so
+    the no-mailmap pass uses `%an` plus `log.mailmap=false`."""
+    state, out = _git_query(repo, "cat-file", "-t",
+                            "HEAD:.mailmap")
+    return state == "ok" and out == "blob"
+
+
+def _check_special_files(repo):
+    """Refuse FIFO/device `.mailmap`/`.gitattributes`/
+    `.gitignore`/`.gitmodules` before git opens them: git
+    reads these during log/status and a FIFO blocks until the
+    180-second deadline instead of erroring. Root files are
+    read even when ignored; nested attributes/ignore files
+    are checked when tracked or untracked-but-not-ignored
+    (the ones status actually consults)."""
+    import stat as stat_mod
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo)
+    if not top:
+        return
+    candidates = [os.path.join(top, name) for name in
+                  (".mailmap", ".gitattributes", ".gitignore",
+                   ".gitmodules")]
+    git_entry = os.path.join(top, ".git")
+    if os.path.isdir(git_entry):
+        candidates += [os.path.join(git_entry, "config"),
+                       os.path.join(git_entry, "HEAD")]
+    state, excludes = _git_query(
+        repo, "config", "--local", "--get",
+        "core.excludesFile")
+    if state == "ok" and excludes:
+        candidates.append(os.path.expanduser(excludes))
+    state, listing = _git_query(
+        top, "ls-files", "-z", "--cached", "--others",
+        "--exclude-standard", "--",
+        ":(glob)**/.gitattributes", ":(glob)**/.gitignore")
+    if state == "ok" and listing:
+        for rel in listing.split("\x00"):
+            if rel:
+                candidates.append(os.path.join(top, rel))
+    seen = set()
+    for path in candidates:
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            mode = os.stat(path).st_mode
+        except OSError:
+            continue  # absent or dangling symlink: git copes
+        if not stat_mod.S_ISREG(mode):
+            raise RepoFrescoError(
+                f"{path} is not a regular file (FIFO or "
+                f"device); git would block reading it — "
+                f"replace it with a regular file and retry")
 
 
 def _validate_repo(repo):
@@ -756,26 +916,41 @@ def _validate_repo(repo):
             f"repository directory that contains it")
     # A deinitialized submodule is an empty directory inside the
     # parent repo; git would happily paint the parent instead.
-    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    # An empty/bogus `.git` entry inside it does not make it
+    # initialized (git ignores it and still finds the parent),
+    # and `core.bare=true` can hide the parent top entirely, so
+    # fall back to the on-disk layout. `-z` keeps tab/newline
+    # submodule paths raw instead of C-quoted.
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo)
     if top:
         try:
             rel = os.path.relpath(os.path.realpath(repo),
                                   os.path.realpath(top))
         except ValueError:
             rel = ".."  # different Windows drive: not inside
-        if rel not in (".", "") and rel != ".." and not rel.startswith(".." + os.sep) \
-                and not os.path.exists(os.path.join(repo, ".git")):
-            stage = _git_ok(top, "ls-files", "-s", "--",
-                            f":(literal){rel}")
+        if rel not in (".", "") and rel != ".." and \
+                not rel.startswith(".." + os.sep):
+            rel_git = rel.replace(os.sep, "/")
+            # The argument may sit *inside* a deinitialized
+            # submodule, so check every ancestor prefix too.
+            parts = rel_git.split("/")
+            prefixes = ["/".join(parts[:i + 1])
+                        for i in range(len(parts))]
+            stage = _git_ok(
+                top, "ls-files", "-s", "-z", "--",
+                *[f":(literal){prefix}" for prefix in prefixes])
             if stage and any(
-                    line.startswith("160000 ") and
-                    line.split("\t", 1)[-1] == rel
-                    for line in stage.splitlines()):
+                    rec.startswith("160000 ") and
+                    rec.split("\t", 1)[-1] in prefixes
+                    for rec in stage.split("\x00") if rec):
                 raise RepoFrescoError(
                     f"{repo} is a submodule that is not "
-                    f"initialized — run `git submodule update "
-                    f"--init -- {rel}` in {top} first, or pass "
-                    f"the parent repository to paint that instead")
+                    f"initialized — run `git -C "
+                    f"{shlex.quote(top)} submodule update "
+                    f"--init -- {shlex.quote(rel_git)}` first, "
+                    f"or pass the parent repository to paint "
+                    f"that instead")
 
 
 _TOKEN_CAP = 64 * 1024  # bytes kept per token; see _token_reader
@@ -813,7 +988,7 @@ def _token_reader(stream, out_queue):
                 if overflow is not None:
                     overflow.update(piece)
                     token = bytes(buf) + b"\xe2\x80\xa6#" \
-                        + overflow.hexdigest()[:8].encode()
+                        + overflow.hexdigest()[:16].encode()
                     overflow = None
                 elif len(buf) + len(piece) > _TOKEN_CAP:
                     keep = _TOKEN_CAP - len(buf)
@@ -830,7 +1005,7 @@ def _token_reader(stream, out_queue):
             token = bytes(buf)
             if overflow is not None:
                 token += b"\xe2\x80\xa6#" \
-                    + overflow.hexdigest()[:8].encode()
+                    + overflow.hexdigest()[:16].encode()
             out_queue.put(token.decode("utf-8", "surrogateescape"))
     except (OSError, ValueError):
         pass
@@ -842,8 +1017,11 @@ def _diff_driver_pins(repo):
     """Pin every configured diff driver's binary flag off, so a
     repo config `diff.<driver>.binary=true` plus a .gitattributes
     `diff=<driver>` cannot silently zero the line counts."""
+    # Local scope only: a diff driver in the user's trusted
+    # global config is their own choice, like any git command.
     state, out, rc = _git_query_rc(
-        repo, "config", "--get-regexp", r"^diff\..*\.binary$")
+        repo, "config", "--local", "--get-regexp",
+        r"^diff\..*\.binary$")
     if state == "huge":
         return None  # too many drivers to pin: caller warns
     if state == "fail" and rc != 1:
@@ -855,7 +1033,7 @@ def _diff_driver_pins(repo):
             if key.startswith("diff.") and \
                     key.endswith(".binary"):
                 if not re.fullmatch(
-                        r"diff\.[A-Za-z0-9_.-]+\.binary", key):
+                        r"diff\.[^\s=]+\.binary", key):
                     # A driver name with '=' or other magic
                     # would misparse as a pin; fail closed.
                     return None
@@ -869,13 +1047,16 @@ def _diff_driver_pins(repo):
 
 
 def _filter_driver_pins(repo):
-    """Pin every configured filter driver's clean/smudge/process
+    """Pin repo-local filter drivers' clean/smudge/process
     commands to `cat`. `git status` may hash a same-size
     modified file through its clean filter — repo config must
     never turn a read-only poster run into command execution.
+    Drivers defined only in the user's trusted global/system
+    config are not pinned: pinning them made a clean tree
+    read dirty (the index blob is the filtered form).
     None when too many/invalid drivers to pin safely."""
     state, out, rc = _git_query_rc(
-        repo, "config", "--get-regexp",
+        repo, "config", "--local", "--get-regexp",
         r"^filter\..*\.(clean|smudge|process)$")
     if state == "huge":
         return None
@@ -886,7 +1067,7 @@ def _filter_driver_pins(repo):
         for line in out.splitlines():
             key = line.split()[0] if line.split() else ""
             if not re.fullmatch(
-                    r"filter\.[A-Za-z0-9_.-]+\."
+                    r"filter\.[^\s=]+\."
                     r"(clean|smudge|process)", key):
                 return None
             pins.append(f"{key}=cat")
@@ -906,6 +1087,18 @@ def _status_query(repo):
     cmd = _git_cmd(repo, "status", "--porcelain", "-z",
                    "--untracked-files=all",
                    "--ignore-submodules=dirty")
+    if _git_ok(repo, "rev-parse",
+               "--is-bare-repository") == "true":
+        # `core.bare=true` in a normal checkout hides the
+        # worktree from status (dirty reads clean). When the
+        # on-disk layout still shows a worktree, name it
+        # explicitly; a true bare repo has no guess and
+        # status simply fails as before (callers treat bare
+        # as no-worktree, never as verified clean).
+        guess = _worktree_guess(repo)
+        if guess:
+            cmd[cmd.index("-C") + 2:cmd.index("-C") + 2] = \
+                ["--work-tree=" + guess]
     for pin in pins:
         cmd[2:2] = ["-c", pin]
     timeout = _query_timeout()
@@ -921,10 +1114,13 @@ def _status_query(repo):
     return "ok", out.decode("utf-8", "surrogateescape")
 
 
-def _log_command(repo, pins=None):
-    # %aN/%aE (not %an/%ae): respect .mailmap, so a renamed
+def _log_command(repo, pins=None, mailmap=True):
+    # %aN/%aE respect HEAD's committed .mailmap, so a renamed
     # author is not counted as two people on their own poster;
-    # the email distinguishes same-named different people. %at:
+    # the email distinguishes same-named different people. When
+    # HEAD has no .mailmap blob, %an/%ae plus log.mailmap=false
+    # keep an uncommitted/ignored worktree .mailmap from
+    # silently renaming authors (see _head_mailmap). %at:
     # author timestamp, bucketed by UTC date. No --cc here:
     # `--cc --numstat` is a first-parent diff, so a clean merge
     # would double-count the branch it merged. Evil-merge extras
@@ -933,7 +1129,9 @@ def _log_command(repo, pins=None):
     # commands. --find-renames with diff.renames=true pinned:
     # rename detection on, copy detection off (a copy's source
     # keeps its own hotspot history).
-    fmt = "%x00".join(["%H", "%aN", "%aE", "%at"]) + "%x00"
+    name_fmt = ["%H", "%aN", "%aE", "%at"] if mailmap \
+        else ["%H", "%an", "%ae", "%at"]
+    fmt = "%x00".join(name_fmt) + "%x00"
     cmd = _git_cmd(repo, "log", "--raw", "--numstat", "-z",
                    "--no-color",
                     "--no-diff-merges", "--topo-order",
@@ -944,6 +1142,8 @@ def _log_command(repo, pins=None):
         pins = _diff_driver_pins(repo) or []
     for pin in pins:
         cmd[2:2] = ["-c", pin]
+    if not mailmap:
+        cmd[2:2] = ["-c", "log.mailmap=false"]
     return cmd
 
 
@@ -963,7 +1163,7 @@ def _segment_reader(stream, out_queue):
         token = bytes(buf)
         if overflow is not None:
             token += b"\xe2\x80\xa6#" \
-                + overflow.hexdigest()[:8].encode()
+                + overflow.hexdigest()[:16].encode()
             overflow = None
         buf = bytearray()
         out_queue.put((token.decode("utf-8", "surrogateescape"),
@@ -1079,6 +1279,125 @@ def _git_stream(repo, cmd, deadline, reader, warnings=None):
                 warnings.append(line)
 
 
+def _evil_segment_reader(stream, out_queue):
+    """Stateful segment reader for the combined-diff pass.
+
+    The stream mixes NUL-terminated header/raw entries (whose
+    paths may contain newlines) with a newline-terminated
+    patch. Splitting on both bytes everywhere mangles a
+    newline filename in the raw entries and loses its
+    hotspot/line counts, so this reader tracks which part
+    of the stream it is in:
+
+    header (4 NUL segments) -> raw meta/path pairs (NUL)
+    -> empty segment -> patch lines (newline) -> next header.
+    Each segment is capped at 64 KiB with a hash suffix,
+    like the token reader."""
+    buf = bytearray()
+    eof = [False]
+
+    def refill():
+        if eof[0]:
+            return False
+        try:
+            chunk = stream.read1(65536) \
+                if hasattr(stream, "read1") \
+                else stream.read(65536)
+        except (OSError, ValueError):
+            chunk = b""
+        if not chunk:
+            eof[0] = True
+            return False
+        buf.extend(chunk)
+        return True
+
+    def peek_byte():
+        while not buf and refill():
+            pass
+        return buf[0] if buf else None
+
+    def peek_prefix(prefix):
+        while len(buf) < len(prefix) and refill():
+            pass
+        return bytes(buf[:len(prefix)]) == prefix
+
+    def read_until(delim):
+        seg = bytearray()
+        overflow = None
+
+        def feed(piece):
+            nonlocal overflow
+            if overflow is not None:
+                overflow.update(piece)
+            elif len(seg) + len(piece) > _TOKEN_CAP:
+                keep = _TOKEN_CAP - len(seg)
+                seg.extend(piece[:keep])
+                overflow = hashlib.sha1(piece[keep:])
+            else:
+                seg.extend(piece)
+
+        while True:
+            idx = buf.find(delim)
+            if idx >= 0:
+                feed(bytes(buf[:idx]))
+                del buf[:idx + 1]
+                found = chr(delim)
+                break
+            if buf:
+                feed(bytes(buf))
+                buf.clear()
+            if not refill():
+                found = ""
+                break
+        token = bytes(seg)
+        if overflow is not None:
+            token += b"\xe2\x80\xa6#" \
+                + overflow.hexdigest()[:16].encode()
+        return token.decode("utf-8", "surrogateescape"), found
+
+    try:
+        mode = "header"
+        header_count = 0
+        while True:
+            if peek_byte() is None:
+                break
+            if mode == "header":
+                text, delim = read_until(0)
+                out_queue.put((text, delim))
+                header_count += 1
+                if header_count >= 4:
+                    mode = "raw"
+            elif mode == "raw":
+                if peek_byte() == 0:
+                    # Empty segment: patch follows, or the
+                    # next commit header (clean merge).
+                    text, delim = read_until(0)
+                    out_queue.put((text, delim))
+                    if peek_prefix(b"diff --cc") or \
+                            peek_prefix(b"diff --combined"):
+                        mode = "patch"
+                    else:
+                        mode = "header"
+                        header_count = 1
+                    continue
+                # Raw meta segment, then its path segment
+                # (either may contain newlines in the path).
+                for _ in range(2):
+                    text, delim = read_until(0)
+                    out_queue.put((text, delim))
+            else:  # patch
+                if peek_byte() == 0:
+                    mode = "header"
+                    header_count = 0
+                    continue
+                text, delim = read_until(10)
+                out_queue.put((text, delim or "\n"))
+    except (OSError, ValueError):
+        pass
+    finally:
+        out_queue.put(None)
+
+
 def _evil_merge_commits(repo, deadline, boundary_shas,
                         warnings=None, pins=None):
     """Yield stats-only pseudo-commits for merge resolutions.
@@ -1095,7 +1414,8 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                    "--pretty=format:%x00%H%x00%at%x00")
     for pin in pins or []:
         cmd[2:2] = ["-c", pin]
-    segments = _git_stream(repo, cmd, deadline, _segment_reader,
+    segments = _git_stream(repo, cmd, deadline,
+                           _evil_segment_reader,
                            warnings=warnings)
     current = None
 
@@ -1114,7 +1434,10 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                 "deleted_files": cur.get("deleted_files", []),
                 "added": cur["added"],
                 "deleted": max(cur["deleted_cols"] or [0]),
-                "binary": cur["binary"], "stats_only": True}
+                "binary": cur["binary"], "stats_only": True,
+                "files_truncated":
+                    cur.get("files_truncated", False),
+                "date_clamped": cur.get("date_clamped", False)}
 
     pending_path = 0
     pending_date = False
@@ -1133,16 +1456,38 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                 paths = current.pop("paths")
                 current["paths"] = []
                 if paths:
-                    current["files"].append(paths[0])
-                    status = current.get("status", "")
-                    if status and all(ch == "A" for ch in status):
-                        current["added_files"].append(paths[0])
-                    if status and all(ch == "D" for ch in status):
-                        current["deleted_files"].append(paths[0])
+                    # Byte budget like the main pass: a merge
+                    # touching 200,000 long paths must not
+                    # hold them all. patch_kinds stays a
+                    # bytearray so line counting stays aligned
+                    # even past the cap.
+                    if current["files_bytes"] + len(paths[0]) \
+                            <= 8 * 1024 * 1024:
+                        current["files"].append(paths[0])
+                        current["files_bytes"] += len(paths[0])
+                        status = current.get("status", "")
+                        if status and all(
+                                ch == "A" for ch in status):
+                            current["added_files"].append(
+                                paths[0])
+                        if status and all(
+                                ch == "D" for ch in status):
+                            current["deleted_files"].append(
+                                paths[0])
+                    else:
+                        current["files_truncated"] = True
+                    current["patch_kinds"].append(
+                        1 if current.get(
+                            "pending_gitlink") else 0)
             continue
         if pending_date and delim == "\x00":
             if current is not None:
                 current["date"] = _parse_date(text)
+                # A clamped merge date must follow the same
+                # --year rule as the merge commit itself, or
+                # its extras leak into the clamped year.
+                current["date_clamped"] = \
+                    _date_was_clamped(text)
             pending_date = False
             continue
         if delim == "\x00" and re.fullmatch(r"[0-9a-f]{40,64}",
@@ -1155,7 +1500,12 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
                        "deleted_files": [], "added": 0,
                        "deleted_cols": [], "binary": 0,
                        "width": 2, "in_hunk": False,
-                       "date": None}
+                       "date": None, "date_clamped": False,
+                       "patch_kinds": bytearray(),
+                       "patch_idx": 0, "files_bytes": 0,
+                       "files_truncated": False,
+                       "pending_gitlink": False,
+                       "patch_gitlink": False}
             pending_path = 0
             pending_date = True
             continue
@@ -1165,6 +1515,18 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
             status = text.rsplit(" ", 1)[-1]
             # Combined raw never emits R/C entries (a rename is
             # AA + DD); each entry carries exactly one path.
+            # Modes tell a pure gitlink (160000 on every side)
+            # apart: its patch is one "Subproject commit" line
+            # per side, which is a hotspot touch with 0 lines,
+            # not +1/-1. A gitlink<->file typechange keeps the
+            # file side's lines.
+            fields = text.split()
+            modes = [f.lstrip(":") for f in fields
+                     if re.fullmatch(r":*\d{6}", f)]
+            current["pending_gitlink"] = bool(modes) and \
+                "160000" in modes and all(
+                    mode in ("160000", "000000")
+                    for mode in modes)
             pending_path = 1
             current["status"] = status
             current["paths"] = []
@@ -1173,14 +1535,23 @@ def _evil_merge_commits(repo, deadline, boundary_shas,
             if text.startswith("diff --cc") or \
                     text.startswith("diff --combined"):
                 current["in_hunk"] = False
+                # Patch sections arrive in raw-entry order.
+                idx = current["patch_idx"]
+                current["patch_gitlink"] = bool(
+                    current["patch_kinds"][idx]) \
+                    if idx < len(current["patch_kinds"]) \
+                    else False
+                current["patch_idx"] = idx + 1
             elif text.startswith("Binary files"):
-                current["binary"] += 1
+                if not current.get("patch_gitlink"):
+                    current["binary"] += 1
             else:
                 m = re.match(r"(@{3,}) ", text)
                 if m:
                     current["width"] = len(m.group(1)) - 1
                     current["in_hunk"] = True
                 elif current["in_hunk"] and \
+                        not current.get("patch_gitlink") and \
                         len(text) >= current["width"]:
                     prefix = text[:current["width"]]
                     if all(ch == "+" for ch in prefix):
@@ -1211,7 +1582,8 @@ def _classify_log_failure(repo, stderr_text):
         return RepoFrescoError(
             f"git refuses this repository (dubious ownership): "
             f"{repo} — if you trust it, run: git config --global "
-            f"--add safe.directory {os.path.abspath(repo)}")
+            f"--add safe.directory "
+            f"{shlex.quote(os.path.abspath(repo))}")
     if "does not have any commits" in stderr_text or \
             "unknown revision" in stderr_text or \
             "bad default revision" in stderr_text or \
@@ -1227,7 +1599,8 @@ def _classify_log_failure(repo, stderr_text):
                     f"HEAD has no commits (unborn branch?) in "
                     f"bare repository {repo}, but other refs do "
                     f"— point HEAD at a branch with history "
-                    f"(`git -C {repo} symbolic-ref HEAD "
+                    f"(`git -C {shlex.quote(repo)} "
+                    f"symbolic-ref HEAD "
                     f"refs/heads/<branch>`) and retry")
             return RepoFrescoError(
                 f"HEAD has no commits (unborn/orphan branch?) in "
@@ -1241,15 +1614,17 @@ def _classify_log_failure(repo, stderr_text):
             return RepoFrescoError(
                 f"shallow clone {repo} is missing objects "
                 f"beyond its boundary and RepoFresco never "
-                f"fetches — run `git -C {repo} fetch "
-                f"--unshallow` yourself first, then retry")
+                f"fetches — run `git -C {shlex.quote(repo)} "
+                f"fetch --unshallow` yourself first, "
+                f"then retry")
         # Partial clone with objects not fetched. Lazy fetching is
         # disabled on purpose: RepoFresco never uses the network.
         return RepoFrescoError(
             f"repository {repo} is missing objects (partial "
             f"clone?) and RepoFresco never fetches — fetch the "
-            f"missing history yourself first (e.g. `git -C {repo} "
-            f"fetch --refetch` or a full clone), then retry")
+            f"missing history yourself first (e.g. "
+            f"`git -C {shlex.quote(repo)} fetch --refetch` "
+            f"or a full clone), then retry")
     return RepoFrescoError(f"not a git repository: {repo} ({detail})")
 
 
@@ -1261,6 +1636,7 @@ def read_stats(repo, progress=None, year=None):
     author date falls in that year (evil-merge extras follow
     their merge commit's author date)."""
     _validate_repo(repo)
+    _check_special_files(repo)
     git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
     if git_dir:
         import stat as stat_mod
@@ -1296,7 +1672,8 @@ def read_stats(repo, progress=None, year=None):
             "binary/text detection may follow repo config")
         pins = []
     main = _parse_tokens(_git_stream(
-        repo, _log_command(repo, pins=pins),
+        repo, _log_command(repo, pins=pins,
+                           mailmap=_head_mailmap(repo)),
         deadline, _token_reader, warnings=git_warnings))
     evil = _evil_merge_commits(repo, deadline, boundary,
                                warnings=git_warnings,
@@ -1324,8 +1701,19 @@ def read_stats(repo, progress=None, year=None):
                   if c["date"] is not None
                   and c["date"].year == year
                   and not c.get("date_clamped"))
+    # HEAD's tree breaks rename/rename DAG ties: a lineage
+    # whose name survives at HEAD wins the shared ancestor
+    # over a deleted sibling name (see compute_stats).
+    state, listing = _git_query(
+        repo, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    head_paths = frozenset()
+    if state == "ok" and listing:
+        paths = [path for path in listing.split("\x00") if path]
+        if len(paths) <= 200000:
+            head_paths = frozenset(paths)
     stats = compute_stats(stream, boundary_shas=boundary,
-                          progress=progress)
+                          progress=progress,
+                          head_paths=head_paths)
     stats["git_warnings"] = git_warnings
     stats["shallow"] = shallow
     if stats["total"] == 0:
@@ -1342,6 +1730,7 @@ def read_history(repo):
     """Return the commit list for `repo` (materialized; the CLI
     streams via read_stats instead). Kept for tests/tools."""
     _validate_repo(repo)
+    _check_special_files(repo)
     timeout = _query_timeout()
     if timeout is None:
         raise RepoFrescoError(
@@ -1350,7 +1739,8 @@ def read_history(repo):
     # Materialized API, so stdout is capped instead of buffered
     # without bound; the CLI streams via read_stats.
     err_chunks = []
-    rc, out, huge = _run_capped(_log_command(repo),
+    rc, out, huge = _run_capped(
+        _log_command(repo, mailmap=_head_mailmap(repo)),
                                 64 * 1024 * 1024,
                                 max(timeout, 180)
                                 if _DEADLINE[0] is None
@@ -1396,7 +1786,8 @@ def repo_title(repo):
         elif name.endswith(".git"):
             name = name[:-4]
         return name or "repository"
-    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo)
     if top:
         # An explicit path to the root keeps its own (possibly
         # symlinked) name; a subdirectory gets the root's name.
@@ -1463,7 +1854,7 @@ def _label_key(text):
     if len(text) <= _LABEL_CAP:
         return text
     digest = hashlib.sha1(
-        text.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+        text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
     return text[:200] + "…#" + digest
 
 
@@ -1486,7 +1877,7 @@ def _identity_name(name):
 
 
 def compute_stats(commits, boundary_shas=frozenset(),
-                  progress=None):
+                  progress=None, head_paths=frozenset()):
     """Aggregate an iterable of commits (newest first) without
     retaining it. Memory is bounded by distinct authors, files,
     and days — not by history size.
@@ -1499,7 +1890,17 @@ def compute_stats(commits, boundary_shas=frozenset(),
     file (deleted, then recreated; renamed away, then reused
     as another rename's target) is a separate hotspot even
     though the display name is identical. Lineages are counted
-    by id, labelled by their newest name."""
+    by id, labelled by their newest name.
+
+    DAG ties: two branches can rename one ancestor file to
+    different names (a->b on one, a->c on the other, merge
+    keeps b). A single linear `active` map would credit the
+    shared ancestor touches to whichever branch is walked
+    last — possibly the deleted c.txt. When `head_paths` is
+    known, a lineage whose label survives at HEAD wins the
+    claim on the ancestor path; the losing branch keeps its
+    own touches under its own name."""
+    head_keys = {_label_key(path) for path in head_paths}
     per_day = collections.Counter()
     authors = collections.Counter()
     lineage_counts = collections.Counter()
@@ -1563,6 +1964,27 @@ def compute_stats(commits, boundary_shas=frozenset(),
         for path in c["files"]:
             credited.add(resolved[path])
         lineage_counts.update(sorted(credited))
+        def claim(path, lid):
+            """Point `path` (older side) at lineage `lid`,
+            unless another lineage already claimed it and
+            that claim is at least as good: a HEAD-surviving
+            label beats a deleted one, first claim wins
+            otherwise (rename/rename DAG, see docstring)."""
+            nonlocal counts_capped
+            key = _label_key(path)
+            existing = active.get(key)
+            if existing is not None and existing != lid:
+                existing_head = lineage_labels.get(
+                    existing) in head_keys
+                new_head = lineage_labels.get(lid) \
+                    in head_keys
+                if existing_head or not new_head:
+                    return
+            if key in active or len(active) < 200000:
+                active[key] = lid
+            else:
+                counts_capped = True
+
         # Move to the older side: creations and rename/copy
         # targets did not exist before this commit; rename
         # sources and deleted files did.
@@ -1573,17 +1995,9 @@ def compute_stats(commits, boundary_shas=frozenset(),
             if active.get(_label_key(new)) == resolved[new]:
                 del active[_label_key(new)]
         for old, new in renames:
-            if _label_key(old) in active or \
-                    len(active) < 200000:
-                active[_label_key(old)] = resolved[new]
-            else:
-                counts_capped = True
+            claim(old, resolved[new])
         for path in deleted_files:
-            if _label_key(path) in active or \
-                    len(active) < 200000:
-                active[_label_key(path)] = resolved[path]
-            else:
-                counts_capped = True
+            claim(path, resolved[path])
         return resolved
 
     for c in commits:
@@ -1882,7 +2296,11 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 def _clean(text, limit=None):
-    text = str(text)[:4000]
+    # The 4000-char bound is for display labels; an explicit
+    # larger limit (the <desc> caveat text, which the footer
+    # points readers to for the full list) must not be
+    # silently cut back to 4000.
+    text = str(text)[:max(4000, limit or 0)]
     # Control characters (from a filename, author, or --title) are
     # invalid in XML 1.0 and would make the whole SVG unrenderable.
     # Lone surrogates (non-UTF-8 names kept distinct internally via
@@ -1895,6 +2313,22 @@ def _clean(text, limit=None):
         ch for ch in text
         if ch in "\u200c\u200d"
         or unicodedata.category(ch) != "Cf")
+    # Zalgo flood: thousands of combining marks on one base
+    # character are one zero-width cluster, so truncation and
+    # width estimates never shrink it and the SVG text node
+    # balloons. Keep a few marks per base (legit stacked
+    # diacritics), drop the excess.
+    kept, marks = [], 0
+    for ch in text:
+        if unicodedata.combining(ch) or \
+                unicodedata.category(ch).startswith("M"):
+            marks += 1
+            if marks > 4:
+                continue
+        else:
+            marks = 0
+        kept.append(ch)
+    text = "".join(kept)
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]", " ",
                   text)
     if limit:
@@ -2248,6 +2682,117 @@ class _Parser(argparse.ArgumentParser):
         super().error(_sanitize_terminal(message))
 
 
+def _is_git_pointer(path):
+    """True when `path` is a real `.git` entry: a gitdir
+    pointer file or a git directory (HEAD inside). An
+    ordinary file/directory that merely happens to be named
+    `.git` is not one and must not be refused as output."""
+    try:
+        if os.path.isdir(path):
+            return os.path.isfile(os.path.join(path, "HEAD"))
+        if os.path.isfile(path):
+            with open(path, "rb") as fh:
+                return fh.read(512).startswith(b"gitdir:")
+    except OSError:
+        return False
+    return False
+
+
+def _tracked_output_warnings(output, repo):
+    """Warn when the output would overwrite a file tracked
+    by git — in this worktree, another linked worktree, or
+    an initialized submodule. Checking only the current
+    worktree silently overwrote tracked files elsewhere."""
+    warnings = []
+    out_real = os.path.realpath(output)
+    out_abs = os.path.abspath(output)
+    roots = []
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo)
+    if top:
+        roots.append(top)
+    state, listing = _git_query(repo, "worktree", "list",
+                                "--porcelain", "-z")
+    if state == "ok" and listing:
+        current = {}
+        for field in listing.split("\x00") + [""]:
+            if field.startswith("worktree "):
+                if current.get("path") and \
+                        not current.get("bare"):
+                    roots.append(current["path"])
+                current = {"path": field[9:]}
+            elif field == "bare":
+                current["bare"] = True
+            elif field == "" and current:
+                if current.get("path") and \
+                        not current.get("bare"):
+                    roots.append(current["path"])
+                current = {}
+
+    def rel_inside(candidate, root):
+        try:
+            rel = os.path.relpath(candidate,
+                                  os.path.realpath(root))
+        except ValueError:
+            return None
+        if rel == ".." or rel.startswith(".." + os.sep):
+            return None
+        return rel.replace(os.sep, "/")
+
+    queue = [(root, 0) for root in roots]
+    seen = set()
+    checked = 0
+    while queue:
+        root, depth = queue.pop(0)
+        root_real = os.path.realpath(root)
+        if root_real in seen:
+            continue
+        seen.add(root_real)
+        rels = [rel for rel in (rel_inside(out_real, root),
+                                rel_inside(out_abs, root))
+                if rel and rel != "."]
+        if not rels:
+            continue  # output elsewhere; submodules are inside
+        checked += 1
+        if checked > 32:
+            warnings.append(
+                f"could not verify output {output} is not "
+                f"tracked by git (too many worktrees/"
+                f"submodules)")
+            break
+        state, stage = _git_query(root, "ls-files", "-s", "-z")
+        if state != "ok":
+            warnings.append(
+                f"could not verify output {output} is not "
+                f"tracked by git in {root}")
+            continue
+        tracked, gitlinks = set(), []
+        for rec in (stage or "").split("\x00"):
+            if "\t" not in rec:
+                continue
+            meta, path = rec.split("\t", 1)
+            tracked.add(path)
+            if meta.startswith("160000 "):
+                gitlinks.append(path)
+        folded = {path.casefold() for path in tracked} \
+            if os.name == "nt" or \
+            sys.platform.startswith("darwin") else set()
+        if any(rel in tracked or rel.casefold() in folded
+               for rel in rels):
+            where = "" if top and root_real == \
+                os.path.realpath(top) else f" in {root}"
+            warnings.append(
+                f"output {output} is tracked by git{where}; "
+                f"it will be overwritten")
+            return warnings
+        if depth < 5:
+            for link in gitlinks:
+                sub = os.path.join(root, link)
+                if os.path.isdir(sub):
+                    queue.append((sub, depth + 1))
+    return warnings
+
+
 def _check_output(output, repo):
     """Refuse special files (FIFO/device) instead of blocking or
     silently discarding, refuse writing inside the repository's
@@ -2257,16 +2802,48 @@ def _check_output(output, repo):
     warnings = []
     if output == "-":
         return warnings
-    if os.path.basename(os.path.realpath(output)) == ".git" or os.path.basename(os.path.abspath(output)) == ".git":
+    if output.endswith(("/", os.sep)) and \
+            output not in ("/", os.sep):
+        # realpath() would strip the slash and silently
+        # overwrite the file it names, or create it where a
+        # directory was meant.
         raise RepoFrescoError(
-            "output would overwrite a .git pointer file and "
-            "break the worktree — choose another -o path")
+            f"output {output} ends with a slash — drop the "
+            f"trailing slash to write that file, or give a "
+            f"file inside the directory, e.g. "
+            f"-o {output}poster.svg")
+    if os.path.basename(os.path.abspath(output)).casefold() \
+            == ".git" or os.path.basename(
+                os.path.realpath(output)).casefold() == ".git":
+        # Case-insensitive filesystems (macOS/Windows) treat
+        # `.GIT` as the pointer itself; on a case-sensitive
+        # filesystem it is an ordinary distinct file.
+        top = _git_ok(repo, "rev-parse",
+                      "--show-toplevel") if repo else None
+        parent = os.path.dirname(os.path.abspath(output))
+        exact = os.path.basename(
+            os.path.abspath(output)) == ".git"
+        case_insensitive = os.name == "nt" or \
+            sys.platform.startswith("darwin")
+        if _is_git_pointer(output) or \
+                _is_git_pointer(os.path.realpath(output)) or \
+                (top and os.path.realpath(parent) ==
+                 os.path.realpath(top) and
+                 (exact or case_insensitive)):
+            raise RepoFrescoError(
+                "output would overwrite a .git pointer file "
+                "and break the worktree — choose another "
+                "-o path")
     if output in ("/dev/stdout", "/dev/stderr") or \
             output.startswith("/dev/fd/"):
         raise RepoFrescoError(
             f"output {output} would mix the poster with the "
             f"status message — use '-o -' for stdout")
-    if os.path.lexists(output) and not os.path.isfile(output):
+    if os.path.lexists(output) and not os.path.isfile(output) \
+            and not (os.path.islink(output)
+                     and not os.path.exists(output)):
+        # A dangling symlink is writable through its target
+        # path; a FIFO/device/directory is not.
         raise RepoFrescoError(
             f"output {output} exists and is not a regular file "
             f"(directory, FIFO, or device) — choose a regular "
@@ -2293,12 +2870,8 @@ def _check_output(output, repo):
                 f"a plain file name")
     out_real = os.path.realpath(output)
     parts = out_real.split(os.sep)
-    for i in range(len(parts) - 2):
-        if parts[i] == ".git" and parts[i + 1] == "worktrees":
-            raise RepoFrescoError(
-                f"output {output} is inside a linked "
-                f"worktree's git directory; writing there "
-                f"could corrupt that repository")
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo) if repo else None
     for i in range(1, len(parts)):
         candidate = os.sep.join(parts[:i + 1])
         if os.path.isfile(os.path.join(candidate, "HEAD")) \
@@ -2308,6 +2881,23 @@ def _check_output(output, repo):
                     candidate, "objects")) \
                 and os.path.isdir(os.path.join(
                     candidate, "refs")):
+            if top:
+                try:
+                    rel = os.path.relpath(
+                        candidate, os.path.realpath(top))
+                except ValueError:
+                    rel = ".."
+                if rel != ".." and not rel.startswith(
+                        ".." + os.sep):
+                    # A tracked fake-git fixture inside the
+                    # worktree (test data mimicking a git
+                    # dir) is not a repository to corrupt.
+                    state, tracked = _git_query(
+                        top, "ls-files", "-z", "--",
+                        ":(literal)" + rel.replace(
+                            os.sep, "/") + "/")
+                    if state == "ok" and tracked:
+                        continue
             raise RepoFrescoError(
                 f"output {output} is inside a git directory "
                 f"({candidate}); writing there could corrupt "
@@ -2338,19 +2928,7 @@ def _check_output(output, repo):
             f"output {output} is a symlink; writing through it "
             f"to {os.path.realpath(output)}")
     if repo:
-        top = _git_ok(repo, "rev-parse", "--show-toplevel")
-        if top:
-            try:
-                rel = os.path.relpath(os.path.realpath(output),
-                                      os.path.realpath(top))
-            except ValueError:
-                rel = ".."  # different Windows drive
-            if rel != ".." and not rel.startswith(".." + os.sep) and _git_ok(
-                    top, "ls-files", "--error-unmatch", "--",
-                    f":(literal){rel}") is not None:
-                warnings.append(
-                    f"output {output} is tracked by git; it "
-                    f"will be overwritten")
+        warnings.extend(_tracked_output_warnings(output, repo))
     return warnings
 
 
@@ -2400,24 +2978,24 @@ def _output_error(output, exc):
 
 
 def _dirty_config_warnings(repo):
-    """Uncommitted .mailmap/.gitattributes (or info/attributes)
-    can still influence numbers; say so instead of silently
-    changing the poster. Checked by comparing blob hashes with
-    --no-filters, never `git status` (which can run clean
-    filters configured by the repository)."""
+    """Uncommitted/ignored .gitattributes (or info/attributes)
+    can still influence dirty/binary detection via status;
+    say so instead of silently changing the poster. (An
+    uncommitted .mailmap no longer influences anything: only
+    HEAD's committed blob is consulted, see _head_mailmap.)
+    Checked by comparing blob hashes with --no-filters, never
+    `git status` (which can run clean filters)."""
     warnings = []
-    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo)
     if not top and _git_ok(
             repo, "rev-parse",
             "--is-bare-repository") != "true":
         warnings.append(
-            "could not verify uncommitted "
-            ".mailmap/.gitattributes")
+            "could not verify uncommitted .gitattributes")
     if top:
         dirty = False
-        # git reads only the root .mailmap (and it is pinned
-        # to HEAD's blob); nested .gitattributes do apply.
-        pathspecs = [".mailmap", ".gitattributes",
+        pathspecs = [".gitattributes",
                      ":(glob)**/.gitattributes"]
         state, tracked = _git_query(top, "ls-files", "-s", "-z",
                                     "--", *pathspecs)
@@ -2428,50 +3006,119 @@ def _dirty_config_warnings(repo):
             # past the cap, say so instead of silently
             # trusting the unchecked remainder.
             unverified = True
+        # Sparse-checkout / skip-worktree attrs files are
+        # legitimately absent from the worktree.
+        _state, verbose = _git_query(
+            top, "ls-files", "-v", "-z", "--", *pathspecs)
+        sparse = set()
+        for rec in (verbose or "").split("\x00"):
+            if len(rec) > 2 and rec[1] == " " and \
+                    (rec[0] == "S" or rec[0].islower()):
+                sparse.add(rec[2:])
         if tracked:
             for entry in entries[:40]:
                 if "\t" not in entry:
                     continue
                 meta, path = entry.split("\t", 1)
-                if os.path.basename(path).casefold() not in (
-                        ".mailmap", ".gitattributes"):
+                if os.path.basename(path).casefold() != \
+                        ".gitattributes":
                     continue
                 head_blob = _git_ok(top, "rev-parse", "-q",
                                     "--verify", f"HEAD:{path}")
                 full = os.path.join(top, path)
                 try:
                     import stat as stat_mod
-                    if not stat_mod.S_ISREG(
-                            os.lstat(full).st_mode):
+                    mode = os.lstat(full).st_mode
+                    if stat_mod.S_ISLNK(mode):
+                        # Committed symlink: HEAD blob is the
+                        # link target text; same target = clean.
+                        target = os.readlink(full).encode(
+                            "utf-8", "surrogateescape")
+                        algo = "sha256" if head_blob and \
+                            len(head_blob) == 64 else "sha1"
+                        digest = hashlib.new(
+                            algo, b"blob " +
+                            str(len(target)).encode() +
+                            b"\x00" + target).hexdigest()
+                        if digest != head_blob:
+                            dirty = True
+                        continue
+                    if not stat_mod.S_ISREG(mode):
                         dirty = True
                         continue
                 except OSError:
-                    dirty = True
+                    if path not in sparse:
+                        dirty = True
                     continue
                 current = _git_ok(
                     top, "hash-object", "--no-filters", "--",
                     path)
                 if current != head_blob:
-                    dirty = True
-        state, untracked = _git_query(
-            top, "ls-files", "--others", "--exclude-standard",
-            "-z", "--", *pathspecs)
-        if state != "ok":
-            unverified = True
-        if untracked and any(
-                os.path.basename(path).casefold() in (
-                    ".mailmap", ".gitattributes")
-                for path in untracked.split("\x00") if path):
-            dirty = True
+                    # CRLF worktree copy of an LF blob is
+                    # clean under text conversion, not dirty.
+                    try:
+                        with open(full, "rb") as fh:
+                            data = fh.read(1048576)
+                    except OSError:
+                        data = b""
+                    normalized = data.replace(
+                        b"\r\n", b"\n").replace(b"\r", b"\n")
+                    algo = "sha256" if head_blob and \
+                        len(head_blob) == 64 else "sha1"
+                    digest = hashlib.new(
+                        algo,
+                        b"blob " + str(len(normalized)).encode()
+                        + b"\x00" + normalized).hexdigest()
+                    if digest != head_blob:
+                        dirty = True
+        for extra in (["--exclude-standard"],
+                      ["--ignored", "--exclude-standard"]):
+            state, untracked = _git_query(
+                top, "ls-files", "--others", *extra,
+                "-z", "--", *pathspecs)
+            if state != "ok":
+                unverified = True
+                continue
+            for path in (untracked or "").split("\x00"):
+                if not path or os.path.basename(
+                        path).casefold() != ".gitattributes":
+                    continue
+                try:
+                    with open(os.path.join(top, path),
+                              "rb") as fh:
+                        data = fh.read(1048576)
+                    if not any(
+                            line.strip() and not
+                            line.strip().startswith("#")
+                            for line in data.decode(
+                                "utf-8", "ignore").splitlines()):
+                        continue  # comment-only: inert
+                except OSError:
+                    pass
+                if "--ignored" in extra and "/" in path:
+                    # An ignored .gitattributes inside an
+                    # ignored directory is never consulted;
+                    # one in a tracked directory (or the
+                    # root) is read by status despite being
+                    # ignored, so it must not stay silent.
+                    parent = path.rsplit("/", 1)[0]
+                    state2, _o, rc = _git_query_rc(
+                        top, "check-ignore", "-q", "--",
+                        parent + "/")
+                    if state2 == "ok":
+                        continue
+                    if rc != 1:
+                        unverified = True
+                dirty = True
         if dirty:
             warnings.append(
-                "uncommitted .mailmap/.gitattributes may "
-                "affect names/binary detection")
+                "uncommitted or ignored .gitattributes may "
+                "affect dirty/binary detection")
         elif unverified:
             warnings.append(
-                "could not verify uncommitted "
-                ".mailmap/.gitattributes (too many or query "
-                "failed); names/binary detection may differ")
+                "could not verify uncommitted .gitattributes "
+                "(too many or query failed); dirty/binary "
+                "detection may differ")
     for query in ("--absolute-git-dir", "--git-common-dir"):
         git_dir = _git_ok(repo, "rev-parse", query)
         if not git_dir:
@@ -2491,10 +3138,10 @@ def _dirty_config_warnings(repo):
                  "hide untracked files")):
             try:
                 path = os.path.join(git_dir, rel)
-                if rel.endswith("exclude"):
+                if True:
                     # O_NONBLOCK + regular-file + size cap: a
-                    # FIFO or huge info/exclude must not hang
-                    # the run past its deadline.
+                    # FIFO or huge info file must not hang
+                    # the run; comment-only files are harmless.
                     fd = os.open(path, os.O_RDONLY
                                  | getattr(os, "O_NONBLOCK", 0))
                     try:
@@ -2508,7 +3155,8 @@ def _dirty_config_warnings(repo):
                             data = os.read(fd, 1048576)
                             active = any(
                                 line.strip() and not
-                                line.strip().startswith("#")
+                                line.strip().startswith(
+                                    ("#", "!"))
                                 for line in data.decode(
                                     "utf-8", "ignore"
                                 ).splitlines())
@@ -2517,20 +3165,20 @@ def _dirty_config_warnings(repo):
                                 warnings.append(message)
                     finally:
                         os.close(fd)
-                elif os.path.getsize(path) > 0 and \
-                        message not in warnings:
-                    warnings.append(message)
             except OSError:
                 pass
     return warnings
 
 
-def _submodule_dirty(top, _depth=0):
-    """True/False/None: uncommitted changes inside initialized
-    submodules, checked with each submodule's own filter
-    drivers pinned (parent -c pins do not enumerate a
+def _submodule_dirty(top, _depth=0, output=None):
+    """True/False/None/"skip": uncommitted changes inside
+    initialized submodules, checked with each submodule's own
+    filter drivers pinned (parent -c pins do not enumerate a
     submodule's config, so recursing status could execute a
-    submodule clean filter)."""
+    submodule clean filter). Skip-worktree bits alone are
+    their own caveat ("skip"), not uncommitted work. The
+    untracked output file inside a submodule is excluded
+    (idempotent reruns)."""
     state, stage_out = _git_query(top, "ls-files", "-s", "-z")
     if state != "ok":
         return None
@@ -2538,19 +3186,28 @@ def _submodule_dirty(top, _depth=0):
     for rec in (stage_out or "").split("\x00"):
         if rec.startswith("160000 ") and "\t" in rec:
             gitlinks.append(rec.split("\t", 1)[1])
-    if len(gitlinks) > 20:
-        return None
     unknown = False
+    checked = 0
     for path in gitlinks:
         sub = os.path.join(top, path)
-        if not os.path.exists(os.path.join(sub, ".git")):
-            # Deinitialized, but leftover files inside are
+        if not _is_git_pointer(os.path.join(sub, ".git")):
+            # Deinitialized (an empty/bogus `.git` entry does
+            # not count), but leftover files inside are
             # uncommitted work git status cannot see.
             try:
-                if os.path.isdir(sub) and os.listdir(sub):
+                if os.path.isdir(sub) and any(
+                        name != ".git"
+                        for name in os.listdir(sub)):
                     return True
             except OSError:
                 unknown = True
+            continue
+        checked += 1
+        if checked > 20:
+            # Only initialized submodules cost a status
+            # query; any number of deinitialized ones above
+            # stay cheap and caveat-free when empty.
+            unknown = True
             continue
         state, out = _status_query(sub)
         if state == "huge":
@@ -2558,18 +3215,43 @@ def _submodule_dirty(top, _depth=0):
         if state != "ok":
             unknown = True
         elif out:
-            return True
+            entries = [e for e in out.split("\x00") if e]
+            if output:
+                out_rels = set()
+                for candidate in (
+                        os.path.realpath(output),
+                        os.path.abspath(output)):
+                    try:
+                        rel = os.path.relpath(
+                            candidate, os.path.realpath(sub))
+                    except ValueError:
+                        continue
+                    out_rels.add(rel.replace(os.sep, "/"))
+                entries = [
+                    e for e in entries
+                    if e[:2] != "??" or not any(
+                        e[3:] == rel or
+                        rel.startswith(
+                            e[3:].rstrip("/") + "/")
+                        for rel in out_rels)]
+            if entries:
+                return True
         skip_state = _skip_worktree_present(sub)
-        if skip_state:
-            return True
-        if skip_state is None:
+        if skip_state and unknown is not True:
+            unknown = "skip"
+        if skip_state is None and unknown is not True:
             unknown = True
-        nested = _submodule_dirty(sub, _depth + 1) \
+        nested = _submodule_dirty(sub, _depth + 1,
+                                  output=output) \
             if _depth < 5 else None
-        if nested:
+        if nested is True:
             return True
-        if nested is None:
+        if nested == "skip" and unknown is not True:
+            unknown = "skip"
+        if nested is None and unknown is not True:
             unknown = True
+    if unknown == "skip":
+        return "skip"
     return None if unknown else False
 
 
@@ -2581,7 +3263,8 @@ def _other_worktree_dirty(repo, output=None):
                                 "--porcelain", "-z")
     if state != "ok":
         return None
-    top = _git_ok(repo, "rev-parse", "--show-toplevel")
+    top = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or _worktree_guess(repo)
     paths, current = [], {}
     for field in listing.split("\x00") + [""]:
         if field.startswith("worktree "):
@@ -2633,18 +3316,25 @@ def _other_worktree_dirty(repo, output=None):
                     except ValueError:
                         continue
                     out_rels.add(rel.replace(os.sep, "/"))
+                # Only the untracked output file itself is
+                # excluded (idempotent reruns); a tracked
+                # output that was already modified is real
+                # uncommitted work and stays visible.
                 entries = [
                     e for e in entries
-                    if not any(e[3:] == rel or
-                               rel.startswith(
-                                   e[3:].rstrip("/") + "/")
-                               for rel in out_rels)]
+                    if e[:2] != "??" or not any(
+                        e[3:] == rel or
+                        rel.startswith(
+                            e[3:].rstrip("/") + "/")
+                        for rel in out_rels)]
             if entries:
                 return True
-        sub_state = _submodule_dirty(path)
-        if sub_state:
+        sub_state = _submodule_dirty(path, output=output)
+        if sub_state is True:
             return True
-        if sub_state is None:
+        if sub_state == "skip" and unknown is not True:
+            unknown = "skip"
+        if sub_state is None and unknown is not True:
             unknown = True
         skip = _skip_worktree_present(path)
         if skip:
@@ -2664,18 +3354,26 @@ def _skip_worktree_present(repo):
     stream with early exit so a huge index is never buffered;
     chunks arrive via a queue so a hung git (FIFO, stuck FS)
     cannot block past the deadline in read1."""
-    if _git_ok(repo, "rev-parse",
-               "--is-bare-repository") == "true":
-        return False  # no worktree, no hidden changes
+    bare = _git_ok(repo, "rev-parse",
+                   "--is-bare-repository") == "true"
+    guess = _worktree_guess(repo)
+    if bare and not guess:
+        return False  # true bare: no worktree, no hidden work
     # ls-files is cwd-scoped: from a subdirectory it would
     # only scan that subtree and miss bits elsewhere.
-    repo = _git_ok(repo, "rev-parse", "--show-toplevel") or repo
+    # `core.bare=true` hiding a real worktree still scans.
+    repo = _git_ok(repo, "rev-parse", "--show-toplevel") \
+        or guess or repo
     timeout = _query_timeout()
     if timeout is None:
         return None
+    cmd = _git_cmd(repo, "ls-files", "-v", "-z")
+    if bare and guess:
+        cmd[cmd.index("-C") + 2:cmd.index("-C") + 2] = \
+            ["--work-tree=" + guess]
     try:
         proc = subprocess.Popen(
-            _git_cmd(repo, "ls-files", "-v", "-z"),
+            cmd,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, env=_git_env())
     except OSError:
@@ -2754,7 +3452,17 @@ def _notes_present(repo):
     if state != "ok":
         return None
     if out:
-        return True
+        # A notes ref pointing at an empty tree holds no
+        # notes; only actual note entries are a caveat.
+        unknown = False
+        for ref in out.splitlines():
+            state2, listing = _git_query(
+                repo, "notes", "--ref", ref, "list")
+            if state2 != "ok":
+                unknown = True
+            elif listing:
+                return True
+        return None if unknown else False
     git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
     if git_dir and os.path.exists(os.path.join(
             git_dir, "refs", "notes", "commits")):
@@ -2769,7 +3477,11 @@ def _notes_present(repo):
     state, _sha = _git_query(repo, "rev-parse", "--verify",
                              "-q", custom + "^{commit}")
     if state == "ok":
-        return True
+        state2, listing = _git_query(
+            repo, "notes", "--ref", custom, "list")
+        if state2 != "ok":
+            return None
+        return bool(listing)
     # Absent vs corrupt: ref listed but unverifiable = unknown.
     state2, out2 = _git_query(repo, "for-each-ref",
                               "--format=%(refname)", custom)
@@ -2784,25 +3496,58 @@ def _notes_present(repo):
 
 def _local_config_warnings(repo):
     """Repo-local config that can hide work from the poster:
-    core.excludesFile (untracked files vanish) set in the
-    repository's own config. Global/system excludes are the
-    user's trusted config, like any git command."""
+    core.excludesFile (untracked files vanish), core.bare /
+    core.worktree (the worktree itself vanishes or moves)
+    set in the repository's own config. Global/system
+    config is the user's trusted config, like any git
+    command. A true bare repo and a separate-git-dir layout
+    whose core.worktree matches the on-disk worktree are
+    legitimate and stay caveat-free."""
     state, out, rc = _git_query_rc(
         repo, "config", "--local", "--get-regexp",
-        r"^(core\.excludesfile|status\.ignoresubmodules|core\.filemode|core\.ignorecase)$")
+        r"^(core\.excludesfile|status\.ignoresubmodules|core\.filemode|core\.ignorecase|core\.bare|core\.worktree)$")
     if state == "fail" and rc == 1:
         return []
     if state != "ok":
         return ["could not verify local git config that may "
                 "hide untracked files"]
     risky = []
+    guess = _worktree_guess(repo)
     for line in (out or "").splitlines():
         parts = line.split(None, 1)
         if len(parts) != 2:
             continue
         key, value = parts[0].lower(), parts[1].strip()
-        if key == "core.excludesfile" and value:
+        if key == "core.bare" and guess and \
+                value.lower() in ("true", "yes", "on", "1"):
             risky.append(key)
+        elif key == "core.worktree" and value and guess:
+            configured = value
+            if not os.path.isabs(configured):
+                git_dir = _git_ok(
+                    repo, "rev-parse", "--absolute-git-dir")
+                base = git_dir or guess
+                configured = os.path.normpath(
+                    os.path.join(base, configured))
+            if os.path.realpath(configured) != \
+                    os.path.realpath(guess):
+                risky.append(key)
+        elif key == "core.excludesfile" and value:
+            path = os.path.expanduser(value)
+            if not os.path.isabs(path) and guess:
+                path = os.path.join(guess, path)
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read(1048576)
+                active = any(
+                    line.strip() and not
+                    line.strip().startswith(("#", "!"))
+                    for line in data.decode(
+                        "utf-8", "ignore").splitlines())
+            except OSError:
+                active = False  # missing file hides nothing
+            if active:
+                risky.append(key)
         elif key == "status.ignoresubmodules" and \
                 value.lower() not in ("none", ""):
             risky.append(key)
@@ -2822,28 +3567,69 @@ def _local_config_warnings(repo):
     return []
 
 
-def _attrs_use_lfs(content):
-    """True when a .gitattributes body really assigns
-    filter=lfs (not a comment, not -filter=lfs unset)."""
-    macros = set()
+def _attr_lines(content):
+    """Tokenized .gitattributes lines git would honour: a
+    line with an invalid attribute name (e.g. a trailing
+    `# comment`, which gitattributes does not support) is
+    ignored by git entirely, so it is ignored here too."""
     lines = []
     for line in content.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         tokens = line.split()
-        lines.append(tokens)
+        if all(re.fullmatch(
+                r"[!-]?[A-Za-z0-9_][A-Za-z0-9_.-]*"
+                r"(=[^\s]*)?", token)
+               for token in tokens[1:]):
+            lines.append(tokens)
+    return lines
+
+
+def _attrs_diff_disabled(content):
+    """True when some pattern's final diff assignment is
+    -diff (a later `diff`/`diff=<driver>` line for the same
+    pattern overrides it)."""
+    macros = set()
+    lines = _attr_lines(content)
+    for tokens in lines:
         if tokens[0].startswith("[attr]") and \
-                "filter=lfs" in tokens[1:]:
+                "-diff" in tokens[1:]:
             macros.add(tokens[0][6:])
+    final = {}
     for tokens in lines:
         if tokens[0].startswith("[attr]"):
             continue
-        if "filter=lfs" in tokens[1:]:
-            return True
-        if macros.intersection(tokens[1:]):
-            return True
-    return False
+        for token in tokens[1:]:
+            if token == "-diff" or token in macros:
+                final[tokens[0]] = "-diff"
+            elif token in ("diff", "!diff") or \
+                    token.startswith("diff="):
+                final[tokens[0]] = token
+    return "-diff" in final.values()
+
+
+def _attrs_use_lfs(content):
+    """True when a .gitattributes body really assigns
+    filter=lfs (not a comment, and not overridden later for
+    the same pattern by -filter / filter=<other>)."""
+    macros = set()
+    lines = _attr_lines(content)
+    for tokens in lines:
+        if tokens[0].startswith("[attr]") and \
+                "filter=lfs" in tokens[1:]:
+            macros.add(tokens[0][6:])
+    final = {}  # pattern -> last filter assignment
+    for tokens in lines:
+        if tokens[0].startswith("[attr]"):
+            continue
+        for token in tokens[1:]:
+            if token == "filter=lfs" or token in macros:
+                final[tokens[0]] = "lfs"
+            elif token in ("-filter", "!filter") or \
+                    token.startswith("filter="):
+                final[tokens[0]] = token
+    return "lfs" in final.values()
 
 
 def _lfs_configured(repo):
@@ -2900,6 +3686,31 @@ def _lfs_configured(repo):
                     _attrs_use_lfs(content):
                 return True
     return None if len(hit_list) > 20 else False
+
+
+def _diff_disabled_configured(repo):
+    """True when HEAD's .gitattributes assign `-diff` (directly
+    or via a macro) as some pattern's final diff assignment.
+    Such files show as `- -` in numstat like binary files,
+    but they may be plain text — calling them "binary" on
+    the poster would be a mislabel. None when the attributes
+    cannot be fully checked."""
+    state, listing = _git_query(
+        repo, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    if state != "ok":
+        return None
+    attrs = [path for path in (listing or "").split("\x00")
+             if os.path.basename(path) == ".gitattributes"]
+    if len(attrs) > 20:
+        return None
+    for path in attrs:
+        state, content = _git_query(
+            repo, "show", f"HEAD:{path}")
+        if state != "ok":
+            return None
+        if content and _attrs_diff_disabled(content):
+            return True
+    return False
 
 
 def _sanitize_terminal(text):
@@ -3033,20 +3844,20 @@ def main(argv=None):
             if outside is None:
                 notes.append(
                     "HEAD history only — could not verify "
-                    "other refs/worktrees")
+                    "other refs/worktrees/pseudo-refs")
                 print("repofresco: warning: could not verify "
                       "commits on other branches/tags/remotes/"
-                      "worktrees/custom refs; the poster covers "
+                      "worktrees/custom/pseudo-refs; the poster covers "
                       "HEAD history only", file=sys.stderr)
             elif outside:
                 noun = "commit" if outside == 1 else "commits"
                 notes.append(
                     f"HEAD history only — {outside:,} {noun} on "
-                    f"other refs/worktrees not included")
+                    f"other refs/worktrees/pseudo-refs not included")
                 verb = "is" if outside == 1 else "are"
                 print(f"repofresco: warning: {outside:,} "
                       f"{noun} on other branches/tags/remotes/"
-                      f"worktrees/custom refs {verb} not "
+                      f"worktrees/custom/pseudo-refs {verb} not "
                       f"reachable from HEAD and not on the "
                       f"poster", file=sys.stderr)
             abbrev = _git_ok(repo, "rev-parse", "--abbrev-ref",
@@ -3061,7 +3872,9 @@ def main(argv=None):
                 print("repofresco: warning: could not verify "
                       "whether HEAD is detached",
                       file=sys.stderr)
-            top = _git_ok(repo, "rev-parse", "--show-toplevel")
+            top = _git_ok(repo, "rev-parse",
+                          "--show-toplevel") \
+                or _worktree_guess(repo)
             if not top and _git_ok(
                     repo, "rev-parse",
                     "--is-bare-repository") != "true":
@@ -3130,8 +3943,12 @@ def main(argv=None):
                             path == rel or rel.startswith(
                                 path.rstrip("/") + "/")
                             for rel in out_rels)
+                    # Only the untracked output itself is
+                    # excluded; a tracked output already
+                    # modified is uncommitted work.
                     entries = [e for e in entries
-                               if not is_output(e)]
+                               if e[:2] != "??"
+                               or not is_output(e)]
                     # A deinitialized submodule reports dirty
                     # in the parent though nothing is
                     # uncommitted; drop those entries. One
@@ -3150,11 +3967,22 @@ def main(argv=None):
                         e for e in entries
                         if not (e[:2] == " M"
                                 and e[3:] in gitlinks and not
-                                os.path.exists(os.path.join(
+                                _is_git_pointer(os.path.join(
                                     top, e[3:], ".git")))]
-                    sub_dirty = _submodule_dirty(top)
-                    if sub_dirty:
+                    sub_dirty = _submodule_dirty(
+                        top, output=args.output)
+                    if sub_dirty is True:
                         entries = entries or ["submodule"]
+                    elif sub_dirty == "skip":
+                        notes.append(
+                            "assume-unchanged/skip-worktree "
+                            "bits in a submodule may hide "
+                            "changes")
+                        print("repofresco: warning: "
+                              "assume-unchanged/skip-worktree "
+                              "bits in a submodule may hide "
+                              "uncommitted changes",
+                              file=sys.stderr)
                     elif sub_dirty is None:
                         notes.append(
                             "could not verify submodule "
@@ -3273,10 +4101,10 @@ def main(argv=None):
                       f"for display", file=sys.stderr)
             if stats.get("counts_capped"):
                 notes.append(
-                    "author/file counts capped at 200,000 "
-                    "distinct (lower bounds)")
+                    "author/file/day counts capped "
+                    "(lower bounds)")
                 print("repofresco: warning: distinct "
-                      "author/file counts hit the 200,000 cap; "
+                      "author/file/day counts hit their caps; "
                       "totals are lower bounds",
                       file=sys.stderr)
             for warning in _dirty_config_warnings(repo) + \
@@ -3310,27 +4138,37 @@ def main(argv=None):
                       f"date {stats['last'].isoformat()} is in "
                       f"the future (clock skew or crafted "
                       f"history?)", file=sys.stderr)
-            if stats["binary_touches"] and (stats["added"]
-                                            or stats["deleted"]):
+            if stats["binary_touches"]:
+                diff_off = _diff_disabled_configured(repo)
+                kind = "binary or -diff" if diff_off \
+                    else "binary"
+                if diff_off is None:
+                    notes.append(
+                        "could not verify -diff attributes; "
+                        "some binary-labelled files may be "
+                        "-diff text")
                 noun = "touch" if stats["binary_touches"] == 1 \
                     else "touches"
                 verb = "counts" if stats["binary_touches"] == 1 \
                     else "count"
-                notes.append(
-                    f"{stats['binary_touches']:,} binary file "
-                    f"{noun} {verb} as hotspots with 0 lines")
-                print(f"repofresco: warning: "
-                      f"{stats['binary_touches']:,} binary file "
-                      f"{noun} {verb} as hotspots with 0 lines",
-                      file=sys.stderr)
-            if stats["binary_touches"] and not stats["added"] \
-                    and not stats["deleted"]:
-                notes.append("binary files count as hotspots "
-                             "with 0 lines")
-                print("repofresco: warning: only binary file "
-                      "changes found; LINES shows +0 / \u22120 "
-                      "because binary files have no line counts",
-                      file=sys.stderr)
+                if stats["added"] or stats["deleted"]:
+                    notes.append(
+                        f"{stats['binary_touches']:,} {kind} "
+                        f"file {noun} {verb} as hotspots "
+                        f"with 0 lines")
+                    print(f"repofresco: warning: "
+                          f"{stats['binary_touches']:,} {kind} "
+                          f"file {noun} {verb} as hotspots "
+                          f"with 0 lines", file=sys.stderr)
+                else:
+                    notes.append(
+                        f"{kind} files count as hotspots "
+                        f"with 0 lines")
+                    print(f"repofresco: warning: only {kind} "
+                          f"file changes found; LINES shows "
+                          f"+0 / \u22120 because {kind} files "
+                          f"have no line counts",
+                          file=sys.stderr)
             if stats["non_utf8_labels"]:
                 notes.append("some names are not valid UTF-8 "
                              "(shown as �)")

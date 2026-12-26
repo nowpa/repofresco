@@ -2,11 +2,8 @@
 
 ## Unreleased
 
-- ..foo path handling, deinitialized/prunable leftover
-  files, .git pointer output refusal, yank procedure.
-
-Trust-boundary and counting-honesty hardening from ten audit
-rounds, plus `--year`/`--theme`. Numbers on some posters will
+Trust-boundary and counting-honesty hardening from eleven
+audit rounds, plus `--year`/`--theme`. Numbers on some posters will
 differ from 0.1.1 — each change below says why. This will be
 **0.2.0** (features + counting/layout changes, pre-1.0 minor),
 not 0.1.2; see docs/release-ledger.md.
@@ -21,8 +18,9 @@ not 0.1.2; see docs/release-ledger.md.
   (`log.showSignature`, external diff/textconv, credential
   helpers, transport protocols, `diff.renames`, mailmap and
   attributes sources, output encoding). HEAD's committed
-  `.mailmap`/`.gitattributes` win over dirty worktree copies,
-  with a warning when uncommitted versions may still apply.
+  HEAD's committed `.mailmap` is the only mailmap consulted
+  (uncommitted/ignored copies are inert), and uncommitted or
+  ignored `.gitattributes` warn instead of silently applying.
 - **HEAD scope is labelled.** Commits only on other branches,
   tags, remote-tracking branches, or the stash were silently
   omitted; now RepoFresco warns and labels the poster. A
@@ -80,8 +78,8 @@ not 0.1.2; see docs/release-ledger.md.
   paths no longer traceback; `color.*`, `log.diffMerges`,
   `log.showRoot`, diff algorithm, trace2, commit-graph, and
   submodule settings pinned; `--topo-order` for deterministic
-  rename lineage; dirty `.mailmap`/`.gitattributes` checked by
-  blob hash instead of `git status` (no clean-filter execution)
+  rename lineage; dirty `.gitattributes` checked by blob
+  hash instead of `git status` (no clean-filter execution)
   and labelled on the poster; git warnings surfaced, sanitized,
   and capped.
 - **Docs/CI:** honest competitor table (github-readme-stats
@@ -142,7 +140,36 @@ not 0.1.2; see docs/release-ledger.md.
   each submodule's filters pinned; info/exclude cannot hang
   the run (FIFO/size guards); output is fsynced.
 
-78 tests.
+- **Round 11 (A/B/C audits):** an ignored/uncommitted
+  `.mailmap` can no longer silently rename authors (only
+  HEAD's committed blob counts; FIFO config files are refused
+  instead of hanging), repo-local `core.bare`/`core.worktree`
+  can no longer hide dirty work, output overwriting a tracked
+  file in another worktree or a submodule warns first (and
+  `-o file.svg/` is refused (and `-o .GIT` on
+  case-insensitive filesystems) while an ordinary
+  `.git` file and a dangling symlink still work), an evil
+  merge's gitlink bump counts 0 lines and its newline-named
+  files keep their hotspot/lines, clamped evil-merge extras
+  no longer leak into `--year 9999`, rename/rename DAG
+  ancestor touches credit the name that survives at HEAD, a
+  deinitialized submodule with a tab in its path or an empty
+  `.git` entry no longer silently paints the parent, `-diff`
+  files are labelled instead of called binary, `<desc>`
+  caveats are no longer truncated, shell suggestions are
+  quoted, and per-commit path lists share a byte budget.
+  Clean-side counterparts: submodule skip-worktree bits,
+  trusted global clean filters, shallow merge boundaries,
+  tracked fake-git fixtures, CRLF/sparse `.gitattributes`,
+  overridden LFS, empty notes, and comment-only info files
+  no longer produce false caveats. Earlier in this release:
+  `..foo` paths, deinitialized/prunable leftover files,
+  `.git` pointer output refusal, and a yank procedure. Docs: demo
+  GIF regeneration script + format guard, competitor table
+  refreshed (gitinspector 2,524; GitHubPoster and CommitMotion
+  added as direct neighbours).
+
+89 tests.
 
 ## 0.1.1 — 2026-12-25
 

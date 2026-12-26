@@ -5,11 +5,14 @@ promotion and release decisions are auditable.
 
 ## Promotion baseline
 
-Recorded 2026-12-25, before the next release:
+Recorded 2026-12-25, refreshed 2026-12-26 (gitinspector
+2,525 -> 2,524; GitHubPoster 1,865 and hosted CommitMotion
+added as direct neighbours in the README), before the next
+release; re-record again on the release day:
 
 | Metric | RepoFresco | Neighbours (stars, same day) |
 |---|---|---|
-| Stars / forks / watchers | 0 / 0 / 0 | github-readme-stats 79,843 · metrics 17,567 · Gource 13,255 · git-stats 6,595 · gitinspector 2,525 · GitHub Stats Extended 1,901 |
+| Stars / forks / watchers | 0 / 0 / 0 | github-readme-stats 79,843 · metrics 17,567 · Gource 13,255 · git-stats 6,595 · gitinspector 2,524 · GitHub Stats Extended 1,901 · GitHubPoster 1,865 |
 
 North-star metric: posters embedded in other repositories'
 READMEs. Re-record at each release; do not promote on
@@ -23,12 +26,22 @@ footer), and changes counting on some posters (rename
 generations, custom refs, fail-closed scope). Pre-1.0 semver:
 minor bump for features/behaviour changes, patch for fixes
 only. `__version__` on `main` reads `0.2.0.dev0` until the
-release day, when the bump touches five places together:
-`repofresco.py`, `CHANGELOG.md` heading/date, README test
-count + single-file curl pin, the bug-report form placeholder,
-and `CITATION.cff` version/date-released. Release date is the
-coordinator's call (one project per day across the queue);
-no tag is pushed before that date is assigned.
+release day, when the bump touches six places together:
+(1) `repofresco.py` `__version__`, (2) `CHANGELOG.md`
+heading/date, (3) README test count + single-file curl pin,
+(4) the bug-report form placeholder, (5) `CITATION.cff`
+version/date-released, and (6) the README Action example pin,
+updated to the release tag's commit SHA in a follow-up commit
+(the release workflow guards that it is a full SHA; the pin
+in the tagged tree itself is the previous verified commit).
+Until that day the six intentionally read as the latest
+release (0.1.1 / dev0), not as a half-bumped 0.2.0. Release
+date is the coordinator's call (one project per day across
+the queue); no tag is pushed before that date is assigned,
+and tagging waits for exact-HEAD CI 7/7 + CodeQL green
+(cancelled/queued is not green: run 51852573592 attempt 8
+ended failure with both macOS jobs cancelled after queueing,
+5/7 success, CodeQL green — that HEAD was not tagged).
 
 ## Rules applicability (156-rule ledger, summary)
 
@@ -69,14 +82,25 @@ required; `enforce_admins` is off and PR review is not
 required because this is a single-maintainer repository where
 the maintainer is the only writer — the discipline substitute
 is waiting for exact-HEAD CI green before tagging, recorded
-here so the setting is a decision, not an oversight.
+here so the setting is a decision, not an oversight. On
+2026-12-26 the three checks that had `app_id: null`
+(windows 3.9, macos 3.9/3.12) were bound to the GitHub
+Actions app (`app_id: 15368`) like the other four, verified
+via the protection API, so a status reported by another app
+cannot satisfy them.
 
 ## 24-item queue mapping (RepoFresco share)
 
 Done in tree: CITATION, .well-known/security.txt,
-ACCESSIBILITY, social-preview PNG (upload pending manual
-Settings step), demo GIF (25 frames), zh-TW README, promotion
-baseline above, examples in CI, composite action.yml.
+ACCESSIBILITY, social-preview PNG 1280x640 (upload pending
+manual Settings step — GitHub has no API for it; the file is
+guarded in tests), demo GIF (25 frames, 640x336; format
+guarded in tests, regeneration script
+`examples/make_demo_gif.py` in tree under the repo MIT
+license, maintainer-only librsvg+Pillow, included in the
+release zip like other examples), zh-TW README, promotion
+baseline above, examples in CI, composite action.yml,
+labels synced with `.github/labels.yml` (17 labels).
 Deferred with reasons above: PyPI/uvx, Homebrew/Docker, MCP,
 VS Code extension, Discussions, documentation site,
 Sponsor/FUNDING, web scanner/paid/enterprise SLA — account or
@@ -85,10 +109,14 @@ queue items (CapOrClean SARIF etc.) live in their ledgers.
 
 CodeQL evidence: default setup (no workflow file in tree);
 exact-HEAD runs are visible via `gh run list` (e.g. run
-51835347985 success on fc7ccfe, alerts 0). The README Action
-example pin is the sixth release-sync item: update it to the
-release tag's commit SHA in a follow-up commit; the release
-workflow guards that it is a full SHA.
+51852573186 success on fcfd32b, alerts 0). Dependabot:
+alerts 0, PRs 0 at last check; dependency-review is
+configured PR-only and has never run (0 PRs); whether it
+passes is unverified until a real PR triggers it, recorded
+here rather than forced with a fake PR. The 156-rule and 24-item lists live with the
+maintainer; this ledger records applicability and deferrals
+per category, not a 156-line restatement, so the summary
+cannot drift from the source list.
 
 ## Friend-review queue (deduplicated, post-0.2.0 unless noted)
 
@@ -105,7 +133,8 @@ not stuffed into 0.2.0.
 
 Post-0.2.0 queue additions: --since/--until, --anonymize/mask/watermark (threat model first), north-star measurement.
 
-Performance note: local full suite 514.9s under
-20-line contention (CI ubuntu 10-20s, windows 53-79s);
-re-measure quiet before freeze. dependency-review is
-configured (PR-only) but has never run (0 PRs).
+Performance note: local runs remain under 20-line
+contention (single CLI invocations ~10s locally vs seconds
+in CI; CI ubuntu 10-20s, windows 53-79s on earlier runs);
+a quiet-machine re-measure is still owed before freeze and
+is recorded as open, not estimated.

@@ -20,14 +20,16 @@ to the light theme](examples/demo.gif)
 Zero dependencies: Python 3.9+ standard library plus the `git` binary
 you already have. No network, no telemetry. It reads a local
 repository with read-only git queries (`log`, `rev-parse`,
-`rev-list`, `ls-files`, `ls-tree`, `show`, `for-each-ref`,
-`worktree list`, `status` with filter drivers pinned off,
-`config` reads, `hash-object`), never modifies the repository's history or
+`rev-list`, `ls-files`, `ls-tree`, `show`, `cat-file`,
+`for-each-ref`, `worktree list`, `status` with repo-local
+filter drivers pinned off, `config` reads, `hash-object`,
+`check-ignore`, `notes list`), never modifies the repository's history or
 working tree, and writes only the output file you name (via a
 temporary file in the same directory, atomically replaced) —
 which it overwrites if it already exists (and warns first if that
-file is tracked by git or is a symlink; FIFO/device outputs are
-refused). A partial clone is never lazy-fetched: if objects are
+file is tracked by git — in this worktree, another linked
+worktree, or a submodule — or is a symlink; FIFO/device outputs
+and trailing-slash paths are refused). A partial clone is never lazy-fetched: if objects are
 missing, it errors and tells you instead of using the network.
 
 > GitHub social previews only accept PNG/JPG/GIF uploads (1280×640
@@ -74,7 +76,10 @@ repofresco ~/code/my-project -o my-project.svg
 ### In GitHub Actions
 
 The tree carries a composite `action.yml`, usable by git ref
-until a Marketplace listing is decided:
+until a Marketplace listing is decided. Note the pin below
+is a `main` commit containing unreleased work, not the
+v0.1.1 release; at the next release it is repointed at the
+release tag's commit:
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,15 +175,17 @@ seconds to read (one budget for the whole run).
   ties go to the earliest day; top-author/hotspot ties keep the
   order first seen walking newest-first.
 - **Authors** are identified by (name, email) after `.mailmap`
-  rewriting (HEAD's committed `.mailmap` wins over a dirty
-  worktree copy) and NFC normalization, so the same person under
+  rewriting (only HEAD's committed `.mailmap` is consulted; an
+  uncommitted or ignored worktree copy cannot rename anyone)
+  and NFC normalization, so the same person under
   two names or emails counts twice unless a `.mailmap` merges
   them, and two people sharing a name count separately.
   Emails are lowercased for identity, so case variants of one
   address merge. `Co-authored-by:` trailers are not counted. Bot authors
   (dependabot[bot], renovate, …) count like any author.
 - **Lines** are `git log --numstat` added/deleted. Binary files
-  (per HEAD's `.gitattributes`) and gitlinks count as hotspot
+  (per HEAD's `.gitattributes`), `-diff` files (labelled as
+  such, not silently called binary), and gitlinks count as hotspot
   touches with 0 lines. A clean merge adds no lines on top of the
   branch commits; an "evil merge" (extra edits in the resolution)
   counts its combined-diff lines and files. A gitlink↔file
@@ -214,10 +221,10 @@ seconds to read (one budget for the whole run).
 
 ## How it compares
 
-Checked 2026-12-25 against the projects people usually reach for
+Checked 2026-12-26 against the projects people usually reach for
 (GitHub stars that day: github-readme-stats 79,843; metrics
-17,567; Gource 13,255; git-stats 6,595; gitinspector 2,525;
-GitHub Stats Extended 1,901; RepoFresco 0 — see
+17,567; Gource 13,255; git-stats 6,595; gitinspector 2,524;
+GitHub Stats Extended 1,901; GitHubPoster 1,865; RepoFresco 0 — see
 [docs/release-ledger.md](docs/release-ledger.md) for the
 promotion baseline). This is a selection, not an exhaustive
 survey; [lowlighter/metrics](https://github.com/lowlighter/metrics)
@@ -244,6 +251,15 @@ private repositories — at the cost of running that machinery.
 Note the upstream github-readme-stats repository states it is no
 longer maintained and points to a maintained fork,
 [GitHub Stats Extended](https://github.com/stats-organization/github-stats-extended).
+Two closer poster neighbours: [GitHubPoster](https://github.com/yihong0618/GitHubPoster)
+(1,865 stars) makes SVG activity posters from many services
+(GitHub/GitLab/Strava/…) via their APIs, and
+[CommitMotion](https://commitmotion.com/) is a hosted service
+that turns a public repository URL — or, for private repos, an
+uploaded extract file — into many visualizations including a
+printable poster. RepoFresco's difference is narrower and
+local: one offline SVG from a repository already on your disk,
+nothing uploaded.
 If you want one file you can embed anywhere, generated offline
 from a repo only you can see, that is the niche RepoFresco fills.
 
@@ -264,7 +280,10 @@ Honest list, not fine print:
   A ready-made 1280×640 social preview is at
   `examples/social-preview.png` for the repository Settings
   upload (GitHub has no API for that upload), and
-  `examples/demo.gif` shows the dark/light demo posters.
+  `examples/demo.gif` shows the dark/light demo posters
+  (regenerate with `examples/make_demo_gif.py`; it needs
+  librsvg + Pillow and is not part of the zero-dependency
+  CLI, but the committed GIF's format is guarded in CI).
 - Very large histories are streamed and aggregated, so memory
   grows with distinct authors/files/days, not with commit count;
   the whole run gets 180 seconds before giving up, with a
@@ -287,9 +306,13 @@ Honest list, not fine print:
   reported as such, not as an empty repository.
 - Non-UTF-8 author/file names are counted distinctly but shown
   with `�` on the poster, with a warning.
-- Uncommitted `.mailmap`/`.gitattributes` can still influence
-  names and binary detection where HEAD has no committed
-  version; RepoFresco warns when it sees them. `GIT_*`
+- An uncommitted or ignored `.mailmap` cannot influence names
+  (only HEAD's committed blob counts). An uncommitted or
+  ignored `.gitattributes` can still influence dirty/binary
+  detection through `git status`; RepoFresco warns when it
+  sees one, and refuses FIFO/device config files instead of
+  blocking on them. Repo-local `core.bare`/`core.worktree`
+  hiding the worktree is likewise labelled. `GIT_*`
   environment variables are scrubbed and the repository-config
   settings that affect numbers or run commands are pinned
   (signature display, external diff/textconv, credential and
@@ -297,15 +320,17 @@ Honest list, not fine print:
   sources, encoding, color, trace2, commit-graph). Your own
   global/system git config remains trusted, as with any git
   command.
-- Tested on Ubuntu, Windows, and macOS with Python 3.9 and 3.12
-  (plus 3.13 on Ubuntu) in CI. `git` 2.40+ is recommended (older
+- The CI matrix covers Ubuntu, Windows, and macOS with Python
+  3.9 and 3.12 (plus 3.13 on Ubuntu); a release is only tagged
+  after the exact tagged commit is green on all of them.
+  `git` 2.40+ is recommended (older
   git may read binary/text attributes from the worktree instead
   of HEAD's tree).
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 78 tests
+python3 -m unittest discover -s tests   # 89 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 

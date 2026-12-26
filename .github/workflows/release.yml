@@ -81,6 +81,16 @@ jobs:
           if not pin:
               sys.exit("README Action example is not pinned "
                        "to a full SHA (update it at release)")
+          # The pin must name a real commit in this history
+          # (the previous verified commit in the tagged tree;
+          # a follow-up commit repoints it at the tag SHA).
+          import subprocess
+          probe = subprocess.run(
+              ["git", "merge-base", "--is-ancestor",
+               pin.group(1), "HEAD"])
+          if probe.returncode != 0:
+              sys.exit("README Action pin is not an ancestor "
+                       "of the tagged commit")
           footer = f"""
 
           ## Install
