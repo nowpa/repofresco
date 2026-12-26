@@ -16,9 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-14 pinned: macos-latest jobs repeatedly queue-cancelled
-        # with zero steps after ~15 minutes (2026-12-26); same tests.
-        os: [ubuntu-24.04, windows-latest, macos-14]
+        # macos-26-intel pinned: arm64 macos-latest jobs repeatedly
+        # queue-cancelled with zero steps after ~15 minutes and
+        # macos-14 is retired (2026-12-26); same tests on macOS.
+        os: [ubuntu-24.04, windows-latest, macos-26-intel]
         python-version: ["3.9", "3.12"]
         include:
           - os: ubuntu-24.04
