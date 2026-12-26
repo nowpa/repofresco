@@ -1991,3 +1991,158 @@ class AuditRound11(unittest.TestCase):
             self.assertNotIn("info/attributes", proc.stderr)
             self.assertNotIn("excludesfile", proc.stderr)
             self.assertNotIn(".gitattributes may", proc.stderr)
+
+    def test_output_nested_repo_and_worktree_pseudo_ref(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            inner = os.path.join(repo, "inner")
+            self.make_repo(inner, env)
+            self.commit(inner, env, "poster.svg", "old\n",
+                        "inner")
+            proc = self.run_cli(
+                repo, "-o", os.path.join(inner, "poster.svg"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("tracked by git", proc.stderr)
+            self.assertIn("uncommitted changes", proc.stderr)
+            # Linked worktree MERGE_HEAD holding an otherwise
+            # unreachable commit is labelled from main.
+            self.git(repo, env, "checkout", "-qb", "side")
+            self.commit(repo, env, "g.txt", "g\n", "side")
+            side = subprocess.run(
+                ["git", "-C", repo, "rev-parse", "HEAD"],
+                check=True, capture_output=True,
+                text=True).stdout.strip()
+            self.git(repo, env, "checkout", "-q", "main")
+            wt = os.path.join(td, "wt")
+            self.git(repo, env, "worktree", "add", "-q", wt)
+            self.git(repo, env, "branch", "-q", "-D", "side")
+            wt_git = os.path.join(repo, ".git", "worktrees",
+                                  "wt")
+            with open(os.path.join(wt_git, "MERGE_HEAD"),
+                      "w") as fh:
+                fh.write(side + "\n")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("other branches", proc.stderr)
+
+    def test_fifo_preflight_mailmap_symlink_and_case(self):
+        # Same email, case variants of one name: one author.
+        def mk(author):
+            return {"sha": "x", "author": author,
+                    "email": "ada@example.com",
+                    "date": datetime.date(2025, 1, 6),
+                    "subject": "", "files": [], "added": 0,
+                    "deleted": 0}
+        stats = rf.compute_stats([mk("Ada"), mk("ADA")])
+        self.assertEqual(stats["author_count"], 1)
+        self.assertIn("Ada", stats["authors"][0][0])
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            if os.name != "nt":
+                self.commit(
+                    repo, env, "docs/mailmap",
+                    "Renamed <ada@example.com> "
+                    "Ada <ada@example.com>\n", "mailmap")
+                os.symlink("docs/mailmap",
+                           os.path.join(repo, ".mailmap"))
+                self.git(repo, env, "add", "-A")
+                self.git(repo, env, "commit", "-qm", "link")
+                out = os.path.join(td, "p.svg")
+                proc = self.run_cli(repo, "-o", out)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                with open(out, encoding="utf-8") as fh:
+                    self.assertIn("Renamed", fh.read())
+                self.git(repo, env, "config", "core.symlinks",
+                         "false")
+                proc = self.run_cli(repo, "-o", out)
+                self.assertIn("core.symlinks", proc.stderr)
+                # FIFO .git/index refuses fast, never hangs.
+                index = os.path.join(repo, ".git", "index")
+                os.unlink(index)
+                os.mkfifo(index)
+                proc = subprocess.run(
+                    [sys.executable,
+                     os.path.join(os.path.dirname(__file__),
+                                  "..", "repofresco.py"),
+                     repo, "-o", out],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("not a regular file", proc.stderr)
+
+    def test_inert_lfs_and_info_files_do_not_caveat(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            self.commit(repo, env, ".gitattributes",
+                        "*.bin filter=lfs diff=lfs merge=lfs "
+                        "-text\n", "attrs")
+            self.commit(repo, env, "f.txt", "a\n", "one")
+            info = os.path.join(repo, ".git", "info")
+            with open(os.path.join(info, "attributes"),
+                      "w") as fh:
+                fh.write("*.txt linguist-generated "
+                         "export-ignore\n")
+            with open(os.path.join(info, "exclude"),
+                      "w") as fh:
+                fh.write("*.swp\n.DS_Store\n")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("Git LFS", proc.stderr)
+            self.assertNotIn("info/attributes", proc.stderr)
+            self.assertNotIn("info/exclude", proc.stderr)
+            # Must-flag: patterns that actually bite.
+            with open(os.path.join(repo, "x.swp"), "w") as fh:
+                fh.write("swap")
+            with open(os.path.join(info, "attributes"),
+                      "a") as fh:
+                fh.write("*.txt binary\n")
+            proc = self.run_cli(repo, "-o", out)
+            self.assertIn("info/exclude", proc.stderr)
+            self.assertIn("info/attributes", proc.stderr)
+
+    def test_diff_relative_and_fifo_attrs_and_bool_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self.env()
+            repo = os.path.join(td, "repo")
+            self.make_repo(repo, env)
+            os.makedirs(os.path.join(repo, "sub"))
+            self.commit(repo, env, "sub/a.txt", "a\n", "one")
+            self.commit(repo, env, "top.txt", "t\n", "two")
+            with open(os.path.join(repo, ".git", "config"),
+                      "a") as fh:
+                fh.write("[diff]\n\trelative = true\n")
+            out = os.path.join(td, "p.svg")
+            proc = self.run_cli(os.path.join(repo, "sub"),
+                                "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                self.assertIn("top.txt", fh.read())
+            # core.autocrlf labelling is covered by code
+            # review; the sandbox git wrapper strips that
+            # key from config reads, so it cannot be
+            # fixture-tested here (CI runs unwrapped).
+            if os.name != "nt":
+                # Ignored FIFO .gitattributes must not hang.
+                self.commit(repo, env, ".gitignore",
+                            "sub/.gitattributes\n", "ignore")
+                os.mkfifo(os.path.join(
+                    repo, "sub", ".gitattributes"))
+                proc = subprocess.run(
+                    [sys.executable,
+                     os.path.join(os.path.dirname(__file__),
+                                  "..", "repofresco.py"),
+                     repo, "-o", out],
+                    capture_output=True, text=True, timeout=30)
+                self.assertIn(proc.returncode, (0, 2))
+                self.assertTrue(
+                    "not a regular file" in proc.stderr
+                    or ".gitattributes" in proc.stderr)

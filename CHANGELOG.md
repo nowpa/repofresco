@@ -18,7 +18,7 @@ not 0.1.2; see docs/release-ledger.md.
   (`log.showSignature`, external diff/textconv, credential
   helpers, transport protocols, `diff.renames`, mailmap and
   attributes sources, output encoding). HEAD's committed
-  HEAD's committed `.mailmap` is the only mailmap consulted
+  `.mailmap` is the only mailmap consulted
   (uncommitted/ignored copies are inert), and uncommitted or
   ignored `.gitattributes` warn instead of silently applying.
 - **HEAD scope is labelled.** Commits only on other branches,
@@ -158,7 +158,13 @@ not 0.1.2; see docs/release-ledger.md.
   files are labelled instead of called binary, `<desc>`
   caveats are no longer truncated, shell suggestions are
   quoted, and per-commit path lists share a byte budget.
-  Clean-side counterparts: submodule skip-worktree bits,
+  Output into a nested/unrelated repository warns about
+  its tracked files and no longer swallows the nested
+  repo's uncommitted warning; other worktrees' pseudo-refs
+  (MERGE_HEAD etc.) are enumerated; FIFO git-dir files are
+  refused before any git call; a committed symlink
+  `.mailmap` resolves to its target; `core.symlinks=false`
+  is labelled. Clean-side counterparts: submodule skip-worktree bits,
   trusted global clean filters, shallow merge boundaries,
   tracked fake-git fixtures, CRLF/sparse `.gitattributes`,
   overridden LFS, empty notes, and comment-only info files
@@ -169,7 +175,7 @@ not 0.1.2; see docs/release-ledger.md.
   refreshed (gitinspector 2,524; GitHubPoster and CommitMotion
   added as direct neighbours).
 
-89 tests.
+93 tests.
 
 ## 0.1.1 — 2026-12-25
 

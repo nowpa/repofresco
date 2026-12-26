@@ -138,3 +138,24 @@ contention (single CLI invocations ~10s locally vs seconds
 in CI; CI ubuntu 10-20s, windows 53-79s on earlier runs);
 a quiet-machine re-measure is still owed before freeze and
 is recorded as open, not estimated.
+
+- Name/trademark/license record (2026-12-26): RepoFresco
+  name collision search found no same-name GitHub repo or
+  package at first release; MIT LICENSE attributed to
+  nowpa. Re-verify on release day.
+- Repository features (2026-12-26, live API): Wiki,
+  Projects, and Discussions are disabled (recorded
+  decision: README/docs in-tree, Issues only). Secret
+  scanning + push protection + Dependabot security updates
+  enabled; secret-scanning validity checks and
+  non-provider patterns remain disabled — an enable PATCH
+  on 2026-12-26 did not take effect (plan/permission),
+  recorded rather than claimed.
+
+- CI evidence distinction (2026-12-26): run 51870693916
+  (HEAD 4ecc42d) had real test failures on Ubuntu/Windows
+  (rename-chain + .GIT) with macOS jobs still queued —
+  distinct from earlier runs where only macOS jobs were
+  queue-cancelled with zero steps after ~15 minutes.
+  Queue-cancelled is not a pass; real failures are fixed
+  in code, never by relaxing tests.

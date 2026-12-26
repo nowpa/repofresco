@@ -330,7 +330,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 89 tests
+python3 -m unittest discover -s tests   # 93 tests
 python3 repofresco.py --demo -o poster.svg
 ```
 

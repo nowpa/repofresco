@@ -73,6 +73,7 @@ _GIT_CONFIG = [
     "log.showSignature=false",
     "log.mailmap=true",
     "diff.renames=true",
+    "diff.relative=false",
     "diff.external=",
     "core.pager=cat",
     "pager.log=false",
@@ -683,47 +684,66 @@ def other_ref_commits(repo):
         elif objtype == "commit" and oid:
             tips.append(oid.lower())
     # Pseudo-refs (FETCH_HEAD and friends) can hold commits no
-    # real ref reaches; enumerate them too. A pseudo-ref file
-    # that exists but does not peel to a commit is corrupt:
-    # fail closed instead of silently skipping it.
-    git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
+    # real ref reaches; enumerate them in every worktree's
+    # git dir, not just the current one — a linked worktree's
+    # MERGE_HEAD is invisible from the main worktree. Files
+    # are read directly (rev-parse only resolves the current
+    # worktree's pseudo-refs); a present file with no valid
+    # OID is corrupt: fail closed.
+    git_dirs = []
+    for query in ("--absolute-git-dir", "--git-common-dir"):
+        path = _git_ok(repo, "rev-parse", query)
+        if path:
+            if not os.path.isabs(path):
+                path = os.path.normpath(os.path.join(
+                    os.path.abspath(repo), path))
+            git_dirs.append(path)
+    if git_dirs:
+        worktrees_dir = os.path.join(git_dirs[-1], "worktrees")
+        try:
+            for name in sorted(os.listdir(worktrees_dir)):
+                candidate = os.path.join(worktrees_dir, name)
+                if os.path.isdir(candidate):
+                    git_dirs.append(candidate)
+        except OSError:
+            pass
+    git_dirs = list(dict.fromkeys(
+        os.path.realpath(path) for path in git_dirs))
+    import stat as stat_mod
     for name in ("FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD",
                  "CHERRY_PICK_HEAD", "REVERT_HEAD",
                  "REBASE_HEAD", "BISECT_HEAD",
-                 "BISECT_EXPECTED_REV", "MERGE_AUTOSTASH"):
-        state, sha = _git_query(
-            repo, "rev-parse", "--verify", "-q",
-            f"{name}^{{commit}}")
-        if state == "ok" and sha:
-            tips.append(sha)
-        elif git_dir and os.path.exists(
-                os.path.join(git_dir, name)):
-            return None
-        # FETCH_HEAD/MERGE_HEAD can list several OIDs (multi-
-        # branch fetch, octopus merge); rev-parse yields only
-        # the first, so read every line's OID too.
-        if git_dir and name in ("FETCH_HEAD", "MERGE_HEAD"):
-            try:
-                with open(os.path.join(git_dir, name),
-                          "rb") as fh:
-                    raw = fh.read(1024 * 1024)
-            except OSError:
+                 "BISECT_EXPECTED_REV", "MERGE_AUTOSTASH",
+                 "AUTO_MERGE"):
+        for git_dir in git_dirs:
+            path = os.path.join(git_dir, name)
+            if not os.path.lexists(path):
                 continue
+            try:
+                fd = os.open(path, os.O_RDONLY
+                             | getattr(os, "O_NONBLOCK", 0))
+                try:
+                    info = os.fstat(fd)
+                    if not stat_mod.S_ISREG(info.st_mode) or \
+                            info.st_size > 1024 * 1024:
+                        return None
+                    raw = os.read(fd, 1024 * 1024)
+                finally:
+                    os.close(fd)
+            except OSError:
+                return None
+            oids = []
             for line in raw.decode("utf-8", "replace") \
                     .splitlines():
                 oid = line.split()[0] if line.split() else ""
                 if re.fullmatch(r"[0-9a-fA-F]{40,64}", oid):
-                    tips.append(oid.lower())
-    # AUTO_MERGE legitimately holds a tree during a conflicted
-    # merge (MERGE_HEAD covers the commit); only a corrupt
-    # AUTO_MERGE is unknown.
-    if git_dir and os.path.exists(
-            os.path.join(git_dir, "AUTO_MERGE")):
-        state, _sha = _git_query(
-            repo, "rev-parse", "--verify", "-q",
-            "AUTO_MERGE^{tree}")
-        if state != "ok":
-            return None
+                    oids.append(oid.lower())
+            if not oids:
+                return None  # corrupt pseudo-ref
+            if name != "AUTO_MERGE":
+                # AUTO_MERGE holds a tree; MERGE_HEAD covers
+                # the commit. Others are commit tips.
+                tips.extend(oids)
     tips = list(dict.fromkeys(tips))
     if len(tips) > 5000:
         return None  # argv bound: fail closed, not E2BIG
@@ -836,15 +856,50 @@ def _worktree_guess(repo):
 
 
 def _head_mailmap(repo):
-    """True only when HEAD commits a regular `.mailmap` blob.
-    Otherwise the log pass must not consult any mailmap at all:
-    git otherwise falls back to an uncommitted (even ignored)
-    worktree `.mailmap` and silently renames authors — and a
-    FIFO there hangs the run. `%aN` always applies mailmap, so
-    the no-mailmap pass uses `%an` plus `log.mailmap=false`."""
+    """The mailmap blob spec to pin (`HEAD:.mailmap`, or the
+    target of a committed symlink `.mailmap`), or None when
+    HEAD commits no usable mailmap. Otherwise the log pass
+    must not consult any mailmap at all: git otherwise falls
+    back to an uncommitted (even ignored) worktree `.mailmap`
+    and silently renames authors — and a FIFO there hangs
+    the run. `%aN` always applies mailmap, so the no-mailmap
+    pass uses `%an` plus `log.mailmap=false`. A committed
+    symlink `.mailmap` -> docs/mailmap otherwise reads as
+    the link-target text and silently does nothing."""
+    state, out = _git_query(
+        repo, "ls-tree", "-z", "HEAD", "--", ".mailmap")
+    if state != "ok" or not out:
+        return None
+    meta = out.split("\t", 1)[0].split()
+    if len(meta) < 3:
+        return None
+    mode, _kind, oid = meta[0], meta[1], meta[2]
+    if mode in ("100644", "100755"):
+        return "HEAD:.mailmap"
+    if mode != "120000":
+        return None
+    state, target = _git_query(repo, "cat-file", "-p", oid)
+    if state != "ok" or not target:
+        return None
+    target = target.strip()
+    # Resolve inside the tree only.
+    parts = []
+    for part in target.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+        else:
+            parts.append(part)
+    if not parts:
+        return None
+    resolved = "/".join(parts)
     state, out = _git_query(repo, "cat-file", "-t",
-                            "HEAD:.mailmap")
-    return state == "ok" and out == "blob"
+                            f"HEAD:{resolved}")
+    return f"HEAD:{resolved}" if state == "ok" and \
+        out == "blob" else None
 
 
 def _check_special_files(repo):
@@ -889,6 +944,144 @@ def _check_special_files(repo):
             mode = os.stat(path).st_mode
         except OSError:
             continue  # absent or dangling symlink: git copes
+        if not stat_mod.S_ISREG(mode):
+            raise RepoFrescoError(
+                f"{path} is not a regular file (FIFO or "
+                f"device); git would block reading it — "
+                f"replace it with a regular file and retry")
+
+
+def _read_regular_capped(path, cap=1048576):
+    """Bytes of a regular file, or None when absent/non-
+    regular/unreadable. O_NONBLOCK + fstat first: opening a
+    FIFO with plain open() blocks until a writer appears."""
+    import stat as stat_mod
+    try:
+        fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat_mod.S_ISREG(info.st_mode):
+            return None
+        return os.read(fd, cap)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _preflight_special_files(repo):
+    """Filesystem-only FIFO/device check, run before any git
+    invocation: git itself blocks opening a FIFO `.git/index`,
+    `config`, `HEAD`, `packed-refs`, `shallow`, info files, or
+    an `include.path` target, so checking after the first git
+    query is too late. Covers the worktree root files, the
+    git dir (bare/separate/linked included), the common dir,
+    and per-worktree git dirs."""
+    import stat as stat_mod
+    candidates = []
+
+    def add(path):
+        if path and path not in candidates:
+            candidates.append(path)
+
+    def add_git_dir(git_dir):
+        if not git_dir or not os.path.isdir(git_dir):
+            return
+        for name in ("config", "config.worktree", "HEAD",
+                     "index", "packed-refs", "shallow",
+                     "commondir", "gitdir",
+                     os.path.join("info", "attributes"),
+                     os.path.join("info", "exclude"),
+                     os.path.join("objects", "info",
+                                  "alternates")):
+            add(os.path.join(git_dir, name))
+        # Common dir (linked worktrees share config/refs).
+        common = git_dir
+        try:
+            raw = _read_regular_capped(
+                os.path.join(git_dir, "commondir"), 4096)
+            rel = raw.decode("utf-8", "ignore").strip() \
+                if raw else ""
+            if rel:
+                common = rel if os.path.isabs(rel) else \
+                    os.path.normpath(os.path.join(git_dir, rel))
+        except OSError:
+            pass
+        if os.path.realpath(common) != os.path.realpath(git_dir):
+            add_git_dir(common)
+        worktrees = os.path.join(common, "worktrees")
+        try:
+            for name in sorted(os.listdir(worktrees)):
+                sub = os.path.join(worktrees, name)
+                if os.path.isdir(sub) and \
+                        os.path.realpath(sub) != \
+                        os.path.realpath(git_dir):
+                    for fname in ("HEAD", "index", "config",
+                                  "config.worktree", "locked",
+                                  "gitdir", "commondir"):
+                        add(os.path.join(sub, fname))
+        except OSError:
+            pass
+        # include.path targets named by this config.
+        config = os.path.join(git_dir, "config")
+        raw = _read_regular_capped(config, 262144)
+        text = raw.decode("utf-8", "ignore") if raw else ""
+        for match in re.finditer(
+                r"(?im)^\s*path\s*=\s*(\S.*?)\s*$", text):
+            target = os.path.expanduser(
+                match.group(1).strip("\"'"))
+            if not os.path.isabs(target):
+                target = os.path.normpath(
+                    os.path.join(git_dir, target))
+            add(target)
+
+    guess = _worktree_guess(repo)
+    if guess:
+        for name in (".mailmap", ".gitattributes",
+                     ".gitignore", ".gitmodules"):
+            add(os.path.join(guess, name))
+        entry = os.path.join(guess, ".git")
+        if os.path.isdir(entry):
+            add_git_dir(entry)
+        elif os.path.isfile(entry):
+            try:
+                raw = _read_regular_capped(entry, 4096)
+                first = raw.decode(
+                    "utf-8", "ignore").strip() if raw else ""
+                if first.startswith("gitdir:"):
+                    target = first[len("gitdir:"):].strip()
+                    if not os.path.isabs(target):
+                        target = os.path.normpath(
+                            os.path.join(guess, target))
+                    add_git_dir(target)
+            except OSError:
+                pass
+    # Bare repo or the git dir itself was passed.
+    if os.path.isdir(repo) and (
+            os.path.isfile(os.path.join(repo, "HEAD")) or
+            os.path.lexists(os.path.join(repo, "config"))):
+        add_git_dir(os.path.abspath(repo))
+    # Nested attribute/ignore FIFOs: git's own ls-files
+    # --ignored does not list non-regular files, so scan the
+    # tree directly (bounded; .git excluded).
+    if guess:
+        seen = 0
+        for dirpath, dirnames, filenames in os.walk(guess):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            seen += len(dirnames) + len(filenames)
+            if seen > 20000:
+                break
+            for name in filenames:
+                if name in (".gitattributes", ".gitignore"):
+                    add(os.path.join(dirpath, name))
+    for path in candidates:
+        try:
+            mode = os.stat(path).st_mode
+        except OSError:
+            continue  # absent/dangling: git copes
         if not stat_mod.S_ISREG(mode):
             raise RepoFrescoError(
                 f"{path} is not a regular file (FIFO or "
@@ -1135,15 +1328,21 @@ def _log_command(repo, pins=None, mailmap=True):
     cmd = _git_cmd(repo, "log", "--raw", "--numstat", "-z",
                    "--no-color",
                     "--no-diff-merges", "--topo-order",
-                    "--no-ext-diff", "--no-textconv",
+                    "--no-ext-diff", "--no-textconv", "--no-relative",
                     "--find-renames=50%",
                     f"--pretty=format:{fmt}")
     if pins is None:
         pins = _diff_driver_pins(repo) or []
     for pin in pins:
         cmd[2:2] = ["-c", pin]
+    # Insert after the standard pins (last -c wins), so a
+    # symlink-resolved mailmap target overrides the default
+    # HEAD:.mailmap pin.
+    at = cmd.index("log")
     if not mailmap:
-        cmd[2:2] = ["-c", "log.mailmap=false"]
+        cmd[at:at] = ["-c", "log.mailmap=false"]
+    elif isinstance(mailmap, str):
+        cmd[at:at] = ["-c", f"mailmap.blob={mailmap}"]
     return cmd
 
 
@@ -1635,6 +1834,7 @@ def read_stats(repo, progress=None, year=None):
     next step to try. `year` keeps only commits whose UTC
     author date falls in that year (evil-merge extras follow
     their merge commit's author date)."""
+    _preflight_special_files(repo)
     _validate_repo(repo)
     _check_special_files(repo)
     git_dir = _git_ok(repo, "rev-parse", "--absolute-git-dir")
@@ -1711,6 +1911,11 @@ def read_stats(repo, progress=None, year=None):
         paths = [path for path in listing.split("\x00") if path]
         if len(paths) <= 200000:
             head_paths = frozenset(paths)
+        else:
+            git_warnings.append(
+                "HEAD tree too large to verify rename "
+                "lineage tie-breaks; a hotspot may credit a "
+                "deleted sibling name")
     stats = compute_stats(stream, boundary_shas=boundary,
                           progress=progress,
                           head_paths=head_paths)
@@ -1729,6 +1934,7 @@ def read_stats(repo, progress=None, year=None):
 def read_history(repo):
     """Return the commit list for `repo` (materialized; the CLI
     streams via read_stats instead). Kept for tests/tools."""
+    _preflight_special_files(repo)
     _validate_repo(repo)
     _check_special_files(repo)
     timeout = _query_timeout()
@@ -1903,6 +2109,7 @@ def compute_stats(commits, boundary_shas=frozenset(),
     head_keys = {_label_key(path) for path in head_paths}
     per_day = collections.Counter()
     authors = collections.Counter()
+    author_display = {}
     lineage_counts = collections.Counter()
     lineage_labels = {}   # id -> display label (newest name)
     active = {}           # label_key(path) -> lineage id
@@ -1973,7 +2180,13 @@ def compute_stats(commits, boundary_shas=frozenset(),
             nonlocal counts_capped
             key = _label_key(path)
             existing = active.get(key)
-            if existing is not None and existing != lid:
+            if existing is not None and existing != lid and \
+                    lineage_labels.get(existing) != key:
+                # Another branch's rename already claimed
+                # this ancestor path. (An existing lineage
+                # labelled with the path itself is a recreated
+                # generation occupying it; the older rename
+                # takes over going backwards.)
                 existing_head = lineage_labels.get(
                     existing) in head_keys
                 new_head = lineage_labels.get(lid) \
@@ -2030,10 +2243,19 @@ def compute_stats(commits, boundary_shas=frozenset(),
         # different email is a different author entry, shown
         # disambiguated; .mailmap is the merge mechanism.
         author = _identity_name(c["author"])
+        if not any(not unicodedata.combining(ch)
+                   and ch.isprintable() and not ch.isspace()
+                   for ch in author):
+            author = "(unnamed author)"
         non_utf8 = non_utf8 or _has_surrogate(author)
         email = unicodedata.normalize(
             "NFC", c.get("email", "")).strip().lower()
-        akey = _label_key(author + "\x00" + email)
+        # Same email under case variants of one name is one
+        # author; the first-seen spelling is displayed.
+        identity = (author.casefold() if email else author) \
+            + "\x00" + email
+        akey = author_display.setdefault(
+            identity, _label_key(author + "\x00" + email))
         if akey in authors or len(authors) < 200000:
             authors[akey] += 1
         else:
@@ -2711,6 +2933,15 @@ def _tracked_output_warnings(output, repo):
         or _worktree_guess(repo)
     if top:
         roots.append(top)
+    # The output may land in an unrelated/nested repository;
+    # its tracked files deserve the same warning.
+    for candidate in (os.path.dirname(out_real),
+                      os.path.dirname(out_abs)):
+        if candidate and os.path.isdir(candidate):
+            other_top = _git_ok(candidate, "rev-parse",
+                                "--show-toplevel")
+            if other_top:
+                roots.append(other_top)
     state, listing = _git_query(repo, "worktree", "list",
                                 "--porcelain", "-z")
     if state == "ok" and listing:
@@ -2903,9 +3134,12 @@ def _check_output(output, repo):
                 f"({candidate}); writing there could corrupt "
                 f"that repository")
     for git_dir in git_dirs:
-        if out_real.casefold() == git_dir.casefold() or \
-                out_real.casefold().startswith(
-                    git_dir.casefold() + os.sep):
+        fold = os.name == "nt" or \
+            sys.platform.startswith("darwin")
+        out_cmp = out_real.casefold() if fold else out_real
+        git_cmp = git_dir.casefold() if fold else git_dir
+        if out_cmp == git_cmp or \
+                out_cmp.startswith(git_cmp + os.sep):
             raise RepoFrescoError(
                 f"output {output} is inside the git directory "
                 f"{git_dir}; writing there could corrupt the "
@@ -3084,9 +3318,11 @@ def _dirty_config_warnings(repo):
                         path).casefold() != ".gitattributes":
                     continue
                 try:
-                    with open(os.path.join(top, path),
-                              "rb") as fh:
-                        data = fh.read(1048576)
+                    data = _read_regular_capped(
+                        os.path.join(top, path))
+                    if data is None:
+                        dirty = True
+                        continue
                     if not any(
                             line.strip() and not
                             line.strip().startswith("#")
@@ -3153,13 +3389,72 @@ def _dirty_config_warnings(repo):
                                 warnings.append(message)
                         else:
                             data = os.read(fd, 1048576)
-                            active = any(
-                                line.strip() and not
-                                line.strip().startswith(
-                                    ("#", "!"))
-                                for line in data.decode(
-                                    "utf-8", "ignore"
-                                ).splitlines())
+                            text = data.decode(
+                                "utf-8", "ignore")
+                            if rel.endswith(
+                                    os.path.join(
+                                        "info", "attributes")):
+                                # Only assignments that can
+                                # change binary/text/diff/
+                                # filter detection matter;
+                                # linguist/export-ignore etc.
+                                # are inert for the poster.
+                                active = False
+                                for line in text.splitlines():
+                                    tokens = line.split()
+                                    if len(tokens) < 2 or \
+                                            tokens[0].startswith(
+                                                "#"):
+                                        continue
+                                    for token in tokens[1:]:
+                                        name = token.split(
+                                            "=", 1)[0].lstrip(
+                                                "-!")
+                                        if name in (
+                                                "binary", "text",
+                                                "diff", "filter",
+                                                "eol", "working-tree-encoding"):
+                                            active = True
+                            elif rel.endswith(os.path.join(
+                                    "info", "exclude")):
+                                # Warn only when a pattern
+                                # actually hides a file now;
+                                # *.swp with no .swp present
+                                # hides nothing.
+                                active = False
+                                if top:
+                                    state, ignored = \
+                                        _git_query(
+                                            top, "ls-files",
+                                            "--others",
+                                            "--ignored",
+                                            "--exclude-standard",
+                                            "-z")
+                                    paths = [
+                                        x for x in
+                                        (ignored or "").split(
+                                            "\x00") if x][:200]
+                                    if state != "ok":
+                                        active = True
+                                    elif paths:
+                                        _st, verdict, _rc = \
+                                            _git_query_rc(
+                                                top,
+                                                "check-ignore",
+                                                "-v", "--",
+                                                *paths)
+                                        active = bool(
+                                            verdict and
+                                            "info/exclude"
+                                            in verdict.replace(
+                                                "\\", "/"))
+                            else:
+                                active = any(
+                                    line.strip() and not
+                                    line.strip().startswith(
+                                        ("#", "!"))
+                                    for line in text
+                                    .splitlines())
                             if active and \
                                     message not in warnings:
                                 warnings.append(message)
@@ -3168,6 +3463,46 @@ def _dirty_config_warnings(repo):
             except OSError:
                 pass
     return warnings
+
+
+def _output_entry_excluded(entry_path, out_rels, root):
+    """True when an untracked status entry is only the output
+    file itself (idempotent rerun). A directory entry is
+    excluded only when it is a plain directory containing
+    nothing but the output file — an untracked nested
+    repository (`?? inner/`) or a symlink directory
+    (`?? dirlink`) is uncommitted work, not the poster."""
+    for rel in out_rels:
+        if entry_path == rel:
+            return True
+        if entry_path.endswith("/") and \
+                rel.startswith(entry_path):
+            directory = os.path.join(
+                root, entry_path.rstrip("/"))
+            if os.path.islink(directory) or \
+                    os.path.lexists(os.path.join(
+                        directory, ".git")):
+                return False
+            found = []
+            try:
+                for dirpath, dirnames, filenames in os.walk(
+                        directory):
+                    if len(found) > 1:
+                        return False
+                    for name in filenames:
+                        full = os.path.join(dirpath, name)
+                        if os.path.islink(full):
+                            return False
+                        found.append(os.path.relpath(
+                            full, root).replace(os.sep, "/"))
+                    for name in dirnames:
+                        if os.path.islink(os.path.join(
+                                dirpath, name)):
+                            return False
+            except OSError:
+                return False
+            return found == [rel]
+    return False
 
 
 def _submodule_dirty(top, _depth=0, output=None):
@@ -3229,11 +3564,9 @@ def _submodule_dirty(top, _depth=0, output=None):
                     out_rels.add(rel.replace(os.sep, "/"))
                 entries = [
                     e for e in entries
-                    if e[:2] != "??" or not any(
-                        e[3:] == rel or
-                        rel.startswith(
-                            e[3:].rstrip("/") + "/")
-                        for rel in out_rels)]
+                    if e[:2] != "??" or not
+                    _output_entry_excluded(e[3:], out_rels,
+                                           sub)]
             if entries:
                 return True
         skip_state = _skip_worktree_present(sub)
@@ -3322,11 +3655,9 @@ def _other_worktree_dirty(repo, output=None):
                 # uncommitted work and stays visible.
                 entries = [
                     e for e in entries
-                    if e[:2] != "??" or not any(
-                        e[3:] == rel or
-                        rel.startswith(
-                            e[3:].rstrip("/") + "/")
-                        for rel in out_rels)]
+                    if e[:2] != "??" or not
+                    _output_entry_excluded(e[3:], out_rels,
+                                           path)]
             if entries:
                 return True
         sub_state = _submodule_dirty(path, output=output)
@@ -3337,7 +3668,7 @@ def _other_worktree_dirty(repo, output=None):
         if sub_state is None and unknown is not True:
             unknown = True
         skip = _skip_worktree_present(path)
-        if skip:
+        if skip and unknown is not True:
             # Skip bits alone are not dirt (sparse checkout);
             # report them as their own caveat via a sentinel.
             unknown = "skip"
@@ -3505,7 +3836,7 @@ def _local_config_warnings(repo):
     legitimate and stay caveat-free."""
     state, out, rc = _git_query_rc(
         repo, "config", "--local", "--get-regexp",
-        r"^(core\.excludesfile|status\.ignoresubmodules|core\.filemode|core\.ignorecase|core\.bare|core\.worktree)$")
+        r"^(core\.excludesfile|status\.ignoresubmodules|core\.filemode|core\.ignorecase|core\.bare|core\.worktree|core\.symlinks|core\.autocrlf|core\.eol)$")
     if state == "fail" and rc == 1:
         return []
     if state != "ok":
@@ -3513,13 +3844,32 @@ def _local_config_warnings(repo):
                 "hide untracked files"]
     risky = []
     guess = _worktree_guess(repo)
+    def git_bool(value):
+        # git boolean spellings: no value = true, empty =
+        # false, any non-zero number = true.
+        if value is None:
+            return True
+        lowered = value.strip().lower()
+        if lowered in ("true", "yes", "on"):
+            return True
+        if lowered in ("false", "no", "off", ""):
+            return False
+        try:
+            return int(lowered) != 0
+        except ValueError:
+            return None
     for line in (out or "").splitlines():
         parts = line.split(None, 1)
-        if len(parts) != 2:
+        if not parts:
             continue
-        key, value = parts[0].lower(), parts[1].strip()
-        if key == "core.bare" and guess and \
-                value.lower() in ("true", "yes", "on", "1"):
+        key = parts[0].lower()
+        value = parts[1].strip() if len(parts) > 1 else None
+        if value is None:
+            value = ""
+            boolean = True
+        else:
+            boolean = git_bool(value)
+        if key == "core.bare" and guess and boolean:
             risky.append(key)
         elif key == "core.worktree" and value and guess:
             configured = value
@@ -3537,8 +3887,7 @@ def _local_config_warnings(repo):
             if not os.path.isabs(path) and guess:
                 path = os.path.join(guess, path)
             try:
-                with open(path, "rb") as fh:
-                    data = fh.read(1048576)
+                data = _read_regular_capped(path) or b""
                 active = any(
                     line.strip() and not
                     line.strip().startswith(("#", "!"))
@@ -3551,15 +3900,24 @@ def _local_config_warnings(repo):
         elif key == "status.ignoresubmodules" and \
                 value.lower() not in ("none", ""):
             risky.append(key)
+        elif key == "core.symlinks" and os.name != "nt" and \
+                boolean is False:
+            risky.append(key)
         elif key == "core.filemode" and os.name != "nt" and \
                 not sys.platform.startswith("darwin") and \
-                value.lower() in ("false", "no", "off", "0"):
+                boolean is False:
             # fileMode=false is the Windows default, not a
             # hiding trick there.
             risky.append(key)
         elif key == "core.ignorecase" and os.name != "nt" and \
                 not sys.platform.startswith("darwin") and \
-                value.lower() in ("true", "yes", "on", "1"):
+                boolean:
+            risky.append(key)
+        elif key == "core.autocrlf" and \
+                value.lower() in ("true", "input", "yes",
+                                  "on", "1"):
+            risky.append(key)
+        elif key == "core.eol" and value:
             risky.append(key)
     if risky:
         return ["repo-local " + "/".join(sorted(set(risky)))
@@ -3653,8 +4011,62 @@ def _lfs_configured(repo):
             return None
         if content:
             contents.append(content)
+    head_paths_all = [x for x in listing.split("\x00") if x]
+    if head_paths_all and len(head_paths_all) <= 5000:
+        # git's own precedence/macro expansion at HEAD:
+        # a subdir -filter overrides only its subtree.
+        state, verdict = _git_query(
+            repo, "check-attr", "--source=HEAD", "-z",
+            "filter", "--", *head_paths_all)
+        if state == "ok" and verdict:
+            fields = verdict.split("\x00")
+            # -z format: path NUL attr NUL value NUL ...
+            values = fields[2::3]
+            if "lfs" in values:
+                return True
+            if values:
+                state2, pointer = _git_query(
+                    repo, "log", "--format=%H", "-1",
+                    "-S", "git-lfs.github.com/spec/v1",
+                    "--no-ext-diff", "--no-textconv")
+                if state2 != "ok":
+                    return None
+                return bool(pointer)
     if contents and _attrs_use_lfs("\n".join(contents)):
-        return True
+        # Pre-configured LFS with no matching file ever is
+        # inert; warn only when a HEAD path matches an LFS
+        # pattern or a pointer blob exists in history.
+        import fnmatch
+        patterns = []
+        final = {}
+        for line in "\n".join(contents).splitlines():
+            tokens = line.split()
+            if len(tokens) < 2 or \
+                    tokens[0].startswith("#"):
+                continue
+            for token in tokens[1:]:
+                if token == "filter=lfs":
+                    final[tokens[0]] = True
+                elif token in ("-filter", "!filter") or \
+                        token.startswith("filter="):
+                    final[tokens[0]] = False
+        patterns = [pat for pat, on in final.items() if on]
+        head_paths = [x for x in listing.split("\x00") if x]
+        for pattern in patterns:
+            pat = pattern.lstrip("/")
+            for path in head_paths:
+                if fnmatch.fnmatch(path, pat) or \
+                        fnmatch.fnmatch(
+                            os.path.basename(path), pat) or \
+                        fnmatch.fnmatch(path, "*/" + pat):
+                    return True
+        state, pointer = _git_query(
+            repo, "log", "--format=%H", "-1",
+            "-S", "git-lfs.github.com/spec/v1",
+            "--no-ext-diff", "--no-textconv")
+        if state != "ok":
+            return None
+        return bool(pointer)
     if len(attrs) > 20:
         return None  # unchecked remainder: fail closed
     # LFS may have been configured historically and removed at
@@ -3684,7 +4096,15 @@ def _lfs_configured(repo):
                 repo, "show", f"{sha}:{path}")
             if state == "ok" and content and \
                     _attrs_use_lfs(content):
-                return True
+                # Historical config alone is inert without
+                # a pointer blob somewhere in history.
+                state2, pointer = _git_query(
+                    repo, "log", "--format=%H", "-1",
+                    "-S", "git-lfs.github.com/spec/v1",
+                    "--no-ext-diff", "--no-textconv")
+                if state2 != "ok":
+                    return None
+                return bool(pointer)
     return None if len(hit_list) > 20 else False
 
 
@@ -3703,6 +4123,18 @@ def _diff_disabled_configured(repo):
              if os.path.basename(path) == ".gitattributes"]
     if len(attrs) > 20:
         return None
+    head_paths = [x for x in (listing or "").split("\x00")
+                  if x]
+    if head_paths and len(head_paths) <= 5000:
+        state, verdict = _git_query(
+            repo, "check-attr", "--source=HEAD", "-z",
+            "diff", "--", *head_paths)
+        if state == "ok" and verdict:
+            values = verdict.split("\x00")[2::3]
+            if "unset" in values:
+                return True
+            if values:
+                return False
     for path in attrs:
         state, content = _git_query(
             repo, "show", f"HEAD:{path}")
@@ -3780,6 +4212,7 @@ def main(argv=None):
               ".svg; the poster is SVG regardless of the "
               "file name", file=sys.stderr)
     try:
+        _preflight_special_files("." if args.demo else repo)
         for warning in _check_output(
                 args.output, "." if args.demo else repo):
             print("repofresco: warning: "
@@ -3938,11 +4371,8 @@ def main(argv=None):
                             continue
                         out_rels.add(rel.replace(os.sep, "/"))
                     def is_output(entry):
-                        path = entry[3:]
-                        return any(
-                            path == rel or rel.startswith(
-                                path.rstrip("/") + "/")
-                            for rel in out_rels)
+                        return _output_entry_excluded(
+                            entry[3:], out_rels, top)
                     # Only the untracked output itself is
                     # excluded; a tracked output already
                     # modified is uncommitted work.
