@@ -371,7 +371,7 @@ Honest list, not fine print:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 97 tests
+python3 -m unittest discover -s tests
 python3 repofresco.py --demo -o poster.svg
 ```
 
